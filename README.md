@@ -27,6 +27,11 @@ Inspired by GNU Emacs `isearch` and `swiper`, for anyone who'd rather keep their
 
 Works in notes (source and Live Preview), tables, callouts, and PDFs.
 
+With HTML++ installed, the same commands can search its open snapshot. Simple
+literal queries try the iframe's native find; richer wildcard queries use
+Incremental Search's matcher and read-only iframe highlights. This integration is
+optional, per-document only, and does not add vault-wide HTML indexing.
+
 When Perplexity Saver's transcript search box has focus, these same Forward
 Emacs / Reverse Emacs commands advance its matches instead of opening a search
 in the note or PDF behind it. Existing shortcut assignments apply unchanged,

@@ -1,6 +1,6 @@
 import { focusLeafAndWindow, getActiveLeafInFocusedWindow, isLeafDetached } from "commons/workspace";
 import { forEachWindow } from "commons/windows";
-import { dispatchSearchNavigation, searchRepeatAction } from "commons/search";
+import { dispatchSearchNavigation, findSearchableFrame, searchRepeatAction } from "commons/search";
 import { Plugin, PluginSettingTab, App, Editor, Notice, Setting, View, type SettingDefinitionItem, type WorkspaceLeaf } from "obsidian";
 import { EditorView } from "@codemirror/view";
 import {
@@ -19,6 +19,7 @@ import {
 import {
 	renderWidget,
 	renderPdfWidget,
+	renderHtmlWidget,
 	updateWidgetCounter,
 	updatePdfWidgetCounter,
 	removeAllWidgets,
@@ -31,6 +32,7 @@ import { getOrComputeSecondaryStyle, invalidateAppearanceCache } from "./utils/a
 import { logDebug, describeElement, setDebugLogging } from "./utils/logger";
 import { isPdfView, createPdfViewAdapter } from "./pdf/pdf-view-adapter";
 import { PdfMatchController } from "./pdf/pdf-match-controller";
+import { createHtmlViewAdapter, HtmlSearchController } from "./html/html-view-adapter";
 import type { PdfMatchPosition } from "./pdf/types";
 import { clearAllPdfHighlights } from "./pdf/highlight-layer";
 import { clearSecondaryHighlights } from "./pdf/text-layer-highlighter";
@@ -91,6 +93,8 @@ export default class IncrementalSearchPlugin extends Plugin {
 	settings: IncrementalSearchSettings;
 	pdfController: PdfMatchController | null = null;
 	activePdfView: unknown = null;
+	htmlController: HtmlSearchController | null = null;
+	activeHtmlLeaf: WorkspaceLeaf | null = null;
 	/** Last accepted match per PDF file path; the next search there continues after it. */
 	acceptedPdfMatches = new Map<string, PdfMatchPosition>();
 	lastInteractedLeaf: WorkspaceLeaf | null = null;
@@ -207,6 +211,11 @@ export default class IncrementalSearchPlugin extends Plugin {
 					this.activePdfView = null;
 					removeWidget();
 				}
+				if (this.htmlController && leaf !== this.activeHtmlLeaf) {
+					logDebug("main", "active-leaf-change: destroying HTML search and removing widget");
+					this.clearHtmlController();
+					removeWidget();
+				}
 				if (runtimeLeaf?.view && isPdfView(runtimeLeaf.view)) {
 					logDebug("main", "active-leaf-change: PDF view active, removing widget");
 					removeWidget();
@@ -249,12 +258,23 @@ export default class IncrementalSearchPlugin extends Plugin {
 			this.pdfController = null;
 			this.activePdfView = null;
 		}
+		this.clearHtmlController();
 		this.lastInteractedLeaf = null;
 		removeAllWidgets();
 	}
 
+	private getHtmlTarget(leaf: WorkspaceLeaf | null | undefined): { type: "html"; leaf: WorkspaceLeaf } | null {
+		return leaf && findSearchableFrame(leaf) ? { type: "html", leaf } : null;
+	}
+
+	private clearHtmlController(): void {
+		this.htmlController?.destroy();
+		this.htmlController = null;
+		this.activeHtmlLeaf = null;
+	}
+
 	private getActiveTarget():
-		{ type: "editor"; editor: Editor } | { type: "pdf"; view: unknown } | null {
+		{ type: "editor"; editor: Editor } | { type: "pdf"; view: unknown } | { type: "html"; leaf: WorkspaceLeaf } | null {
 		const activeEl = activeDocument.activeElement;
 		logDebug("main", `getActiveTarget: activeElement=${describeElement(activeEl)}`);
 
@@ -273,6 +293,8 @@ export default class IncrementalSearchPlugin extends Plugin {
 					logDebug("main", "getActiveTarget [1]: activeElement in focused leaf -> PDF view");
 					return { type: "pdf", view: focusedRuntime.view };
 				}
+				const htmlTarget = this.getHtmlTarget(focusedLeaf);
+				if (htmlTarget) return htmlTarget;
 				const editor = getViewEditor(focusedRuntime.view);
 				if (editor) {
 					logDebug("main", "getActiveTarget [1]: activeElement in focused leaf -> Editor view");
@@ -290,6 +312,8 @@ export default class IncrementalSearchPlugin extends Plugin {
 				logDebug("main", "getActiveTarget [2]: lastInteractedLeaf -> PDF view");
 				return { type: "pdf", view: lastInteractedRuntime.view };
 			}
+			const htmlTarget = this.getHtmlTarget(this.lastInteractedLeaf);
+			if (htmlTarget) return htmlTarget;
 			const editor = getViewEditor(lastInteractedRuntime.view);
 			if (editor) {
 				logDebug("main", "getActiveTarget [2]: lastInteractedLeaf -> Editor view");
@@ -315,6 +339,8 @@ export default class IncrementalSearchPlugin extends Plugin {
 					logDebug("main", "getActiveTarget [3]: mod-active leaf -> PDF view");
 					return { type: "pdf", view: activeRuntime.view };
 				}
+				const htmlTarget = this.getHtmlTarget(activeLeafObj);
+				if (htmlTarget) return htmlTarget;
 				const editor = getViewEditor(activeRuntime.view);
 				if (editor) {
 					logDebug("main", "getActiveTarget [3]: mod-active leaf -> Editor view");
@@ -331,6 +357,8 @@ export default class IncrementalSearchPlugin extends Plugin {
 				logDebug("main", "getActiveTarget [4]: getActiveLeafInFocusedWindow -> PDF view");
 				return { type: "pdf", view: activeInWindowRuntime.view };
 			}
+			const htmlTarget = this.getHtmlTarget(activeInWindow);
+			if (htmlTarget) return htmlTarget;
 			const editor = getViewEditor(activeInWindowRuntime.view);
 			if (editor) {
 				logDebug("main", "getActiveTarget [4]: getActiveLeafInFocusedWindow -> Editor view");
@@ -348,6 +376,8 @@ export default class IncrementalSearchPlugin extends Plugin {
 				logDebug("main", "getActiveTarget [5]: getMostRecentLeaf -> PDF view");
 				return { type: "pdf", view: activeView };
 			}
+			const htmlTarget = this.getHtmlTarget(activeLeaf);
+			if (htmlTarget) return htmlTarget;
 			const editor = getViewEditor(activeView);
 			if (editor) {
 				logDebug("main", "getActiveTarget [5]: getMostRecentLeaf -> Editor view");
@@ -390,8 +420,13 @@ export default class IncrementalSearchPlugin extends Plugin {
 		logDebug("main", `handleCommand: target=${target?.type ?? "null"}`);
 		if (!target) return false;
 
-		if (!checking && this.lastInteractedLeaf && !isLeafDetached(this.lastInteractedLeaf)) {
+		if (!checking && target.type !== "html" && this.lastInteractedLeaf && !isLeafDetached(this.lastInteractedLeaf)) {
 			focusLeafAndWindow(this.app, this.lastInteractedLeaf);
+		}
+
+		if (target.type === "html") {
+			if (!checking) this.invokeHtml(target.leaf, direction);
+			return true;
 		}
 
 		if (target.type === "pdf") {
@@ -411,8 +446,68 @@ export default class IncrementalSearchPlugin extends Plugin {
 		return false;
 	}
 
+	invokeHtml(leaf: WorkspaceLeaf, direction: SearchDirection) {
+		logDebug("main", "invokeHtml: direction=" + direction + ", hasController=" + Boolean(this.htmlController));
+		const activeFrame = findSearchableFrame(leaf);
+		if (this.htmlController && (
+			this.activeHtmlLeaf !== leaf ||
+			!getActiveWidget() ||
+			this.htmlController.adapter.iframe !== activeFrame ||
+			this.htmlController.adapter.iframe.contentDocument !== this.htmlController.adapter.document
+		)) {
+			logDebug("main", "invokeHtml: discarding stale HTML search");
+			this.clearHtmlController();
+			removeWidget();
+		}
+		if (this.pdfController) {
+			this.pdfController.destroy();
+			this.pdfController = null;
+			this.activePdfView = null;
+		}
+		this.activeHtmlLeaf = leaf;
+
+		if (this.htmlController) {
+			if (searchRepeatAction(true, this.htmlController.state.query, this.settings.lastQuery) === "recall") {
+				void this.htmlController.search(this.settings.lastQuery, direction);
+				const input = getActiveWidget()?.querySelector<HTMLInputElement>(".incsearch-input");
+				if (input) {
+					input.value = this.settings.lastQuery;
+					input.setSelectionRange(input.value.length, input.value.length);
+				}
+				keepSearchInputFocused();
+			} else {
+				this.htmlController.advance(direction);
+				keepSearchInputFocused();
+			}
+			return;
+		}
+
+		removeWidget();
+		const adapter = createHtmlViewAdapter(leaf);
+		if (!adapter) {
+			logDebug("main", "invokeHtml: createHtmlViewAdapter returned null");
+			this.activeHtmlLeaf = null;
+			return;
+		}
+
+		const controller = new HtmlSearchController(adapter, this.settings, direction);
+		this.htmlController = controller;
+		const startingQuery = adapter.selectedText;
+		logDebug("main", "invokeHtml: rendering HTML widget with startingQuery=\"" + startingQuery + "\"");
+		renderHtmlWidget(controller, this, startingQuery, direction, () => {
+			logDebug("main", "invokeHtml: onClose callback triggered");
+			if (this.htmlController === controller) this.clearHtmlController();
+			removeWidget();
+		});
+		if (startingQuery) controller.search(startingQuery, direction);
+	}
+
 	invokePdf(view: unknown, direction: SearchDirection) {
 		logDebug("main", `invokePdf: direction=${direction}, hasController=${Boolean(this.pdfController)}`);
+		if (this.htmlController) {
+			this.clearHtmlController();
+			removeWidget();
+		}
 		// Repeat-press behavior (advance / recall the last query) applies only while this
 		// PDF's search bar is open; otherwise a fresh search starts empty.
 		if (this.pdfController && (this.activePdfView !== view || !getActiveWidget())) {
@@ -476,6 +571,10 @@ export default class IncrementalSearchPlugin extends Plugin {
 
 	invoke(editor: Editor, direction: SearchDirection) {
 		logDebug("main", `invoke (markdown): direction=${direction}`);
+		if (this.htmlController) {
+			this.clearHtmlController();
+			removeWidget();
+		}
 		// If switching to markdown while a PDF search was active, clean up PDF controller
 		if (this.pdfController) {
 			logDebug("main", "invoke: cleaning up PDF controller");

@@ -11,6 +11,8 @@ export interface BoundingRectLike {
 }
 
 export const DEFAULT_SCROLL_PADDING = 8;
+export const HTML_ALL_MATCHES_HIGHLIGHT_NAME = "incsearch-html-all-matches";
+export const HTML_CURRENT_MATCH_HIGHLIGHT_NAME = "incsearch-html-current-match";
 
 /**
  * Checks whether a target bounding box is completely or partially outside

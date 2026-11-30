@@ -3,7 +3,7 @@ import IncrementalSearchPlugin from "../src/main";
 import { getActiveWidget, removeWidget, renderWidget } from "../src/widget";
 import * as colors from "../src/utils/colors";
 import { isPdfView, createPdfViewAdapter } from "../src/pdf/pdf-view-adapter";
-import { onSearchNavigation } from "commons/search";
+import { dispatchSearchNavigation, onSearchNavigation } from "commons/search";
 
 (global as any).Event = class {};
 
@@ -904,6 +904,60 @@ describe("IncrementalSearchPlugin Hotkey Routing & Lifecycle", () => {
     expect(applySpy).toHaveBeenCalledTimes(1);
     expect(applySpy).toHaveBeenCalledWith(containerEl, plugin.settings);
     applySpy.mockRestore();
+  });
+
+  it("routes marked HTML documents through incremental search and refreshes on iframe reload", () => {
+    const containerEl = document.createElement("div");
+    document.body.appendChild(containerEl);
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("data-commons-searchable", "html");
+    containerEl.appendChild(iframe);
+    Object.defineProperty(iframe.contentDocument!.defaultView!.Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ top: 0, bottom: 20, left: 0, right: 40, width: 40, height: 20 }),
+    });
+    iframe.contentDocument!.body.innerHTML = "<p>blue</p><p>blue</p>";
+    const leaf = { containerEl, view: { containerEl } };
+    plugin.app.workspace.getMostRecentLeaf = () => leaf;
+    const originalActiveElement = Object.getOwnPropertyDescriptor(document, "activeElement");
+
+    try {
+      expect(commands.forward.checkCallback(true)).toBe(true);
+      commands.forward.checkCallback(false);
+      expect(plugin.htmlController).not.toBeNull();
+      expect(getActiveWidget()).not.toBeNull();
+
+      plugin.htmlController.search("blue", "forward");
+      expect(plugin.htmlController.state.matches).toHaveLength(2);
+      expect(dispatchSearchNavigation(iframe, "forward", true)).toBe(true);
+      expect(plugin.htmlController.state.activeIndex).toBe(0);
+      expect(dispatchSearchNavigation(iframe, "forward", false)).toBe(true);
+      expect(plugin.htmlController.state.activeIndex).toBe(1);
+
+      const staleController = plugin.htmlController;
+      const refreshedFrame = document.createElement("iframe");
+      containerEl.appendChild(refreshedFrame);
+      Object.defineProperty(refreshedFrame.contentDocument!.defaultView!.Range.prototype, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ top: 0, bottom: 20, left: 0, right: 40, width: 40, height: 20 }),
+      });
+      refreshedFrame.contentDocument!.body.innerHTML = "<p>green</p>";
+      Object.defineProperty(iframe, "contentDocument", {
+        configurable: true,
+        value: refreshedFrame.contentDocument,
+      });
+      Object.defineProperty(document, "activeElement", { configurable: true, value: iframe });
+      commands.forward.checkCallback(false);
+      expect(plugin.htmlController).not.toBe(staleController);
+      expect(plugin.htmlController.adapter.document).toBe(refreshedFrame.contentDocument);
+    } finally {
+      plugin.onunload();
+      containerEl.remove();
+      if (originalActiveElement) Object.defineProperty(document, "activeElement", originalActiveElement);
+    }
+
+    expect(plugin.htmlController).toBeNull();
+    expect(getActiveWidget()).toBeNull();
   });
 
   it("skips PDF color refresh when iterateAllLeaves is unavailable", () => {

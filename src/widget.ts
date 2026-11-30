@@ -14,6 +14,7 @@ import {
 	setAllMatchesDisplayMode,
 } from "./session";
 import { PdfMatchController } from "./pdf/pdf-match-controller";
+import { HtmlSearchController } from "./html/html-view-adapter";
 import { logDebug, describeElement } from "./utils/logger";
 
 let activeWidgetEl: HTMLDivElement | null = null;
@@ -217,6 +218,61 @@ export function createPdfSessionController(
 		},
 		set onStateChange(cb: (() => void) | null | undefined) {
 			controller.onStateChange = cb ? () => cb() : undefined;
+		},
+	};
+}
+
+/**
+ * Creates a SearchSessionController adapter for an HTML++ document.
+ */
+export function createHtmlSessionController(
+	controller: HtmlSearchController,
+	plugin: { settings: IncrementalSearchSettings; saveSettings: () => Promise<void> },
+	onClose: () => void
+): SearchSessionController {
+	const saveQueryIfNeeded = () => {
+		if (controller.state.query) {
+			plugin.settings.lastQuery = controller.state.query;
+			void plugin.saveSettings();
+		}
+	};
+
+	return {
+		containerEl: controller.adapter.containerEl,
+		getCounterState() {
+			return controller.getCounterState();
+		},
+		onInput(query) {
+			controller.search(query, controller.state.direction);
+		},
+		advance(direction) {
+			controller.advance(direction);
+		},
+		toggleDemandHighlights() {
+			controller.toggleDemandHighlights();
+		},
+		async setAllMatchesDisplayMode(mode) {
+			plugin.settings.allMatchesDisplayMode = mode;
+			controller.setAllMatchesDisplayMode(mode);
+			await plugin.saveSettings();
+		},
+		accept() {
+			logDebug("widget", "createHtmlSessionController: accept called");
+			saveQueryIfNeeded();
+			controller.accept();
+			onClose();
+		},
+		cancel() {
+			logDebug("widget", "createHtmlSessionController: cancel called");
+			controller.cancel();
+			saveQueryIfNeeded();
+			onClose();
+		},
+		get onStateChange() {
+			return controller.onStateChange ?? null;
+		},
+		set onStateChange(callback) {
+			controller.onStateChange = callback ?? null;
 		},
 	};
 }
@@ -696,5 +752,19 @@ export function renderPdfWidget(
 	onClose: () => void
 ) {
 	const sessionController = createPdfSessionController(controller, plugin, onClose);
+	renderSearchWidget(sessionController, plugin.settings, initialQuery, initialDirection, plugin.app);
+}
+
+/**
+ * Renders the floating search widget over a marked HTML document.
+ */
+export function renderHtmlWidget(
+	controller: HtmlSearchController,
+	plugin: { app: App; settings: IncrementalSearchSettings; saveSettings: () => Promise<void> },
+	initialQuery: string,
+	initialDirection: SearchDirection,
+	onClose: () => void
+) {
+	const sessionController = createHtmlSessionController(controller, plugin, onClose);
 	renderSearchWidget(sessionController, plugin.settings, initialQuery, initialDirection, plugin.app);
 }
