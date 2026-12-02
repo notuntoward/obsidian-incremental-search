@@ -121,7 +121,7 @@ export function buildHighlightDecorations(
 					positions.push({
 						from: c.from,
 						to: c.to,
-						mark: Decoration.mark({ class: "incsearch-match-wildcard-word" }),
+						mark: Decoration.mark({ class: "incsearch-match-wildcard-word is-current-token" }),
 					});
 					currentOffset = c.to;
 				}
@@ -153,15 +153,19 @@ export function buildHighlightDecorations(
 	// Sort by start position; for equal start positions, place enclosing spans first
 	positions.sort((a, b) => a.from - b.from || b.to - a.to);
 
-	// Deduplicate positions with identical boundaries and decoration classes
+	// Deduplicate positions with identical boundaries and decoration classes; a
+	// current-match word supersedes an other-match word on the same range.
 	const uniquePositions: { from: number; to: number; mark: Decoration }[] = [];
-	const seenKeys = new Set<string>();
+	const seenKeys = new Map<string, number>();
 	for (const p of positions) {
-		const markClass = (p.mark.spec as { class?: string }).class;
-		const key = `${p.from}:${p.to}:${markClass ?? ""}`;
-		if (!seenKeys.has(key)) {
-			seenKeys.add(key);
+		const markClass = (p.mark.spec as { class?: string }).class ?? "";
+		const key = `${p.from}:${p.to}:${markClass.replace(" is-current-token", "")}`;
+		const seen = seenKeys.get(key);
+		if (seen === undefined) {
+			seenKeys.set(key, uniquePositions.length);
 			uniquePositions.push(p);
+		} else if (markClass.includes("is-current-token")) {
+			uniquePositions[seen] = p;
 		}
 	}
 

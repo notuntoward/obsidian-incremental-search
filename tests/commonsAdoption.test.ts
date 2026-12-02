@@ -162,7 +162,7 @@ describe("commons adoption in obsidian-incremental-search", () => {
       expect(customDoc.body.style.getPropertyValue("--incsearch-secondary-fill")).toBe("rgba(100, 150, 200, 0.3)");
     });
 
-    it("applyPdfColors sets --incsearch-pdf-secondary-fill on containerEl.ownerDocument", () => {
+    it("applyPdfColors sets --incsearch-pdf-token-fill on containerEl.ownerDocument", () => {
       const customDoc = document.implementation.createHTMLDocument("popout");
       Object.defineProperty(customDoc, "defaultView", { value: window, configurable: true });
       const container = customDoc.createElement("div");
@@ -170,10 +170,10 @@ describe("commons adoption in obsidian-incremental-search", () => {
 
       applyPdfColors(container);
 
-      expect(customDoc.documentElement.style.getPropertyValue("--incsearch-pdf-secondary-fill")).toBeTruthy();
+      expect(customDoc.documentElement.style.getPropertyValue("--incsearch-pdf-token-fill")).toBeTruthy();
 
       clearPdfColors(container);
-      expect(customDoc.documentElement.style.getPropertyValue("--incsearch-pdf-secondary-fill")).toBe("");
+      expect(customDoc.documentElement.style.getPropertyValue("--incsearch-pdf-token-fill")).toBe("");
     });
   });
 

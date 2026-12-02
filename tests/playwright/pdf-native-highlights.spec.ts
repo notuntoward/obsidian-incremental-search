@@ -141,29 +141,12 @@ test("on-demand mode hides only native PDF secondary matches", async ({ page }) 
 	await expect(page.locator("#current")).toHaveCSS("opacity", "1");
 });
 
-test("joined native current fragments clip only their internal edges", async ({ page }) => {
-	await page.setContent(`
-		<div class="incsearch-active-pdf">
-			<div class="textLayer">
-				<span id="begin" class="highlight begin selected incsearch-join-next">evaluation</span>
-				<span id="end" class="highlight end selected incsearch-join-prev">Disc</span>
-				<span id="next-line" class="highlight end selected">next line</span>
-			</div>
-		</div>
-	`);
-	await page.addStyleTag({ path: path.resolve("styles.css") });
-
-	await expect(page.locator("#begin")).toHaveCSS("clip-path", "inset(-4px 0px -4px -4px)");
-	await expect(page.locator("#end")).toHaveCSS("clip-path", "inset(-4px -4px -4px 0px)");
-	await expect(page.locator("#next-line")).toHaveCSS("clip-path", "none");
-});
-
-test("joined PDF fragment overlays retain current and secondary styling and visibility", async ({ page }) => {
+test("merged PDF outline replaces fragment outlines and keeps secondary overlay styling", async ({ page }) => {
 	await page.setContent(`
 		<div id="pdf" class="incsearch-active-pdf">
 			<div class="textLayer">
-				<span id="fragment" class="highlight selected incsearch-pdf-fragment-covered">fi</span>
-				<div id="current" class="incsearch-pdf-fragment-overlay is-current"></div>
+				<span id="fragment" class="highlight selected incsearch-pdf-outlined">fi</span>
+				<svg id="current" class="incsearch-pdf-current-outline"><path d="M0 0 L10 0 L10 10 Z"></path></svg>
 				<div id="secondary" class="incsearch-pdf-fragment-overlay is-secondary"></div>
 			</div>
 		</div>
@@ -175,14 +158,15 @@ test("joined PDF fragment overlays retain current and secondary styling and visi
 	});
 
 	await expect(page.locator("#fragment")).toHaveCSS("outline-style", "none");
-	await expect(page.locator("#current")).toHaveCSS("outline-style", "solid");
+	await expect(page.locator("#current path")).toHaveCSS("stroke", "rgb(112, 93, 207)");
+	await expect(page.locator("#current path")).toHaveCSS("fill", "none");
 	await expect(page.locator("#secondary")).toHaveCSS("background-color", "rgba(112, 93, 207, 0.22)");
 	await page.locator("#pdf").evaluate((el) => el.classList.add("incsearch-pdf-hide-other-matches"));
 	await expect(page.locator("#secondary")).toHaveCSS("opacity", "0");
 	await expect(page.locator("#current")).toHaveCSS("opacity", "1");
 });
 
-test("overlapping PDF.js ligature fragments render as one box per match", async ({ page }) => {
+test("overlapping PDF.js ligature fragments render as one shape per match", async ({ page }) => {
 	const bundle = buildSync({
 		entryPoints: ["src/pdf/pdf-match-controller.ts"],
 		bundle: true,
@@ -217,14 +201,16 @@ test("overlapping PDF.js ligature fragments render as one box per match", async 
 		api.IncSearch.decorateNativeSelectedHighlightFragments(document.getElementById("pdf")!, "significance");
 	});
 
-	await expect(page.locator(".incsearch-pdf-fragment-overlay.is-current")).toHaveCount(1);
+	await expect(page.locator(".incsearch-pdf-current-outline")).toHaveCount(1);
+	await expect(page.locator(".incsearch-pdf-current-outline path")).toHaveAttribute("d", /^M[^M]+Z$/);
+	await expect(page.locator(".incsearch-pdf-outlined")).toHaveCount(3);
 	await expect(page.locator(".incsearch-pdf-fragment-overlay.is-secondary")).toHaveCount(1);
-	await expect(page.locator(".incsearch-pdf-fragment-covered")).toHaveCount(6);
+	await expect(page.locator(".incsearch-pdf-fragment-covered")).toHaveCount(3);
 	const geometry = await page.evaluate(() =>
-		Array.from(document.querySelectorAll<HTMLElement>(".incsearch-pdf-fragment-overlay"), (overlay) => {
+		Array.from(document.querySelectorAll<Element>(".incsearch-pdf-fragment-overlay, .incsearch-pdf-current-outline path"), (overlay) => {
 			const box = overlay.getBoundingClientRect();
-			const selected = overlay.classList.contains("is-current");
-			const fragments = Array.from(document.querySelectorAll<HTMLElement>(".incsearch-pdf-fragment-covered"))
+			const selected = overlay.tagName.toLowerCase() === "path";
+			const fragments = Array.from(document.querySelectorAll<HTMLElement>(".textLayer .highlight"))
 				.filter((fragment) => fragment.classList.contains("selected") === selected);
 			return fragments.every((fragment) => {
 				const rect = fragment.getBoundingClientRect();
@@ -243,7 +229,7 @@ test("overlapping PDF.js ligature fragments render as one box per match", async 
 		if (!api.IncSearch) throw new Error("Missing browser test controller");
 		api.IncSearch.decorateNativeSelectedHighlightFragments(document.getElementById("pdf")!, "significance");
 	});
-	await expect(page.locator(".incsearch-pdf-fragment-overlay.is-current")).toHaveCount(1);
+	await expect(page.locator(".incsearch-pdf-current-outline")).toHaveCount(1);
 	await expect(page.locator(".incsearch-pdf-fragment-overlay.is-secondary")).toHaveCount(0);
 
 	await page.locator(".textLayer").evaluate((el: HTMLElement) => { el.style.transform = "rotate(10deg)"; });
@@ -254,6 +240,50 @@ test("overlapping PDF.js ligature fragments render as one box per match", async 
 		if (!api.IncSearch) throw new Error("Missing browser test controller");
 		api.IncSearch.decorateNativeSelectedHighlightFragments(document.getElementById("pdf")!, "significance");
 	});
-	await expect(page.locator(".incsearch-pdf-fragment-overlay")).toHaveCount(0);
-	await expect(page.locator(".incsearch-pdf-fragment-covered")).toHaveCount(0);
+	await expect(page.locator(".incsearch-pdf-fragment-overlay, .incsearch-pdf-current-outline")).toHaveCount(0);
+	await expect(page.locator(".incsearch-pdf-fragment-covered, .incsearch-pdf-outlined")).toHaveCount(0);
+});
+
+test("legibility fallback underlines other matches but keeps current-match word fills in Markdown and PDF", async ({ page }) => {
+	await page.setContent(`
+		<style>:root { --incsearch-secondary-fill: transparent; --incsearch-secondary-edge: rgb(112, 93, 207); --incsearch-token-fill: rgba(112, 93, 207, 0.2); --incsearch-pdf-token-fill: rgba(112, 93, 207, 0.2); }</style>
+		<div id="md" class="incsearch-secondary-style-underline">
+			<span id="md-other" class="incsearch-match-exact">other</span>
+			<span id="md-other-word" class="incsearch-match-wildcard-word">word</span>
+			<span class="incsearch-match-wildcard-span is-current"><span id="md-token" class="incsearch-match-wildcard-word is-current-token">token</span></span>
+		</div>
+		<div id="pdf" class="incsearch-active-pdf incsearch-secondary-style-underline">
+			<div class="textLayer"><span id="pdf-other" class="highlight">other</span><span id="pdf-token">token</span></div>
+		</div>
+	`);
+	await page.addStyleTag({ path: path.resolve("styles.css") });
+	const read = () => page.evaluate(() => {
+		const text = document.getElementById("pdf-token")!.firstChild!;
+		const range = document.createRange();
+		range.selectNodeContents(text);
+		(CSS.highlights as unknown as Map<string, Highlight>).set("incsearch-pdf-current-token", new Highlight(range));
+		const style = (id: string, pseudo?: string) => getComputedStyle(document.getElementById(id)!, pseudo);
+		return {
+			mdOther: style("md-other").textDecorationLine,
+			mdOtherWord: style("md-other-word").textDecorationLine,
+			mdToken: [style("md-token").backgroundColor, style("md-token").textDecorationLine],
+			pdfOther: style("pdf-other").textDecorationLine,
+			pdfToken: [style("pdf-token", "::highlight(incsearch-pdf-current-token)").backgroundColor, style("pdf-token", "::highlight(incsearch-pdf-current-token)").textDecorationLine],
+		};
+	});
+	expect(await read()).toEqual({
+		mdOther: "underline",
+		mdOtherWord: "underline",
+		mdToken: ["rgba(112, 93, 207, 0.2)", "none"],
+		pdfOther: "underline",
+		pdfToken: ["rgba(112, 93, 207, 0.2)", "none"],
+	});
+
+	// An explicit underline style also removes the word fills, so they are underlined.
+	await page.evaluate(() => {
+		for (const id of ["md", "pdf"]) document.getElementById(id)!.classList.add("incsearch-token-style-underline");
+	});
+	const underlined = await read();
+	expect(underlined.mdToken[1]).toBe("underline");
+	expect(underlined.pdfToken[1]).toBe("underline");
 });

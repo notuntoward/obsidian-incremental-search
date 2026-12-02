@@ -27,10 +27,17 @@ Inspired by GNU Emacs `isearch` and `swiper`, for anyone who'd rather keep their
 
 Works in notes (source and Live Preview), tables, callouts, and PDFs.
 
-With HTML++ installed, the same commands can search its open snapshot. Simple
-literal queries try the iframe's native find; richer wildcard queries use
-Incremental Search's matcher and read-only iframe highlights. This integration is
-optional, per-document only, and does not add vault-wide HTML indexing.
+With HTML++ installed, the same commands search its open snapshot through a
+read-only text index, without browser Find advancing on every keystroke.
+Search starts at the selection or visible viewport and keeps the current
+occurrence while you refine the query. Current matches use the same outlined
+appearance as note/PDF search; secondary highlights respect display mode,
+style, intensity, custom colors and legibility settings. Wildcard matching and
+word limits also apply. Both search interfaces support live settings changes.
+Navigation handles nested scrolling and CSS zoom, while cancel restores the
+original selection and scroll position. This integration is optional,
+per-document only, and neither writes search state into the snapshot nor adds
+vault-wide HTML indexing.
 
 When Perplexity Saver's transcript search box has focus, these same Forward
 Emacs / Reverse Emacs commands advance its matches instead of opening a search
@@ -68,7 +75,7 @@ To search for a literal quote character inside a quoted phrase, escape it with a
 **Extra spaces are literal.** One space between terms is a flexible gap. Two spaces join the adjacent terms into a literal phrase with one space: `figure  2` matches `figure 2`, but not `figures 2` or `figure something 2`. The phrase is still a substring, not a whole-word match, so it can match `figure 20`. Three or more spaces require one fewer literal spaces in the text.
 
 > [!TIP]
-> In PDFs, matches also avoid large jumps between unrelated page regions, while allowing normal line wraps and recognizable column transitions. Adjacent highlight fragments, including ligatures, are joined where appropriate. PDF text geometry is cached during a search session; the first wildcard search can take longer for large documents.
+> In PDFs, matches also avoid large jumps between unrelated page regions, while allowing normal line wraps and recognizable column transitions. Adjacent highlight fragments, including ligatures, are joined, and the current match is drawn as one outline even when it wraps across lines, as in notes and HTML. PDF text geometry is cached during a search session; the first wildcard search can take longer for large documents.
 
 ## Commands & keyboard shortcuts
 

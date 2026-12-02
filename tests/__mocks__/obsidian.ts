@@ -1,6 +1,15 @@
 // Minimal mock of the type-only `obsidian` package so that unit tests can
 // resolve `import { ... } from "obsidian"` without the real Obsidian runtime.
 // Extend these stubs as your tests need them.
+export class Scope {
+	handlers: { modifiers: string[] | null; key: string | null; callback: (event: KeyboardEvent) => boolean }[] = [];
+	constructor(readonly parent?: Scope) {}
+	register(modifiers: string[] | null, key: string | null, callback: (event: KeyboardEvent) => boolean) {
+		const handler = { modifiers, key, callback };
+		this.handlers.push(handler);
+		return handler;
+	}
+}
 
 export class Plugin {
 	app: any;

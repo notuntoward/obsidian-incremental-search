@@ -5,6 +5,10 @@ import * as colors from "../src/utils/colors";
 import { isPdfView, createPdfViewAdapter } from "../src/pdf/pdf-view-adapter";
 import { dispatchSearchNavigation, onSearchNavigation } from "commons/search";
 
+vi.mock("../src/html/html-highlights", () => ({
+  HtmlHighlights: class { show() {} refresh() {} clear() {} },
+}));
+
 (global as any).Event = class {};
 
 describe("IncrementalSearchPlugin Hotkey Routing & Lifecycle", () => {
@@ -916,6 +920,7 @@ describe("IncrementalSearchPlugin Hotkey Routing & Lifecycle", () => {
       configurable: true,
       value: () => ({ top: 0, bottom: 20, left: 0, right: 40, width: 40, height: 20 }),
     });
+    Object.defineProperty(iframe.contentWindow, "scrollBy", { configurable: true, value: vi.fn() });
     iframe.contentDocument!.body.innerHTML = "<p>blue</p><p>blue</p>";
     const leaf = { containerEl, view: { containerEl } };
     plugin.app.workspace.getMostRecentLeaf = () => leaf;
@@ -1053,5 +1058,29 @@ describe("IncrementalSearchPlugin multi-window (pop-out) handling", () => {
 
     const target = plugin.getActiveTarget();
     expect(target).toEqual({ type: "editor", editor: popoutEditor });
+  });
+
+  it("does not let a background document's retained focus override an interacted active pop-out", () => {
+    const popout = document.implementation.createHTMLDocument("popout");
+    const popoutLeafEl = popout.createElement("div");
+    popout.body.append(popoutLeafEl);
+    const mainLeafEl = document.createElement("div");
+    const retainedInput = document.createElement("input");
+    mainLeafEl.append(retainedInput);
+    document.body.append(mainLeafEl);
+    const mainEditor = { cm: {}, id: "main" };
+    const popoutEditor = { cm: {}, id: "popout" };
+    const mainLeaf = { containerEl: mainLeafEl, view: { editor: mainEditor } };
+    const popoutLeaf = { containerEl: popoutLeafEl, view: { editor: popoutEditor } };
+    leaves.push(mainLeaf, popoutLeaf);
+    plugin.lastInteractedLeaf = popoutLeaf;
+    plugin.app.workspace.getMostRecentLeaf = () => popoutLeaf;
+    const activeElement = vi.spyOn(document, "activeElement", "get").mockReturnValue(retainedInput);
+    try {
+      expect(plugin.getActiveTarget()).toEqual({ type: "editor", editor: popoutEditor });
+    } finally {
+      activeElement.mockRestore();
+      mainLeafEl.remove();
+    }
   });
 });

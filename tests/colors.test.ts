@@ -51,7 +51,7 @@ describe("PDF colors against a white page", () => {
 		document.body.style.removeProperty("--interactive-accent");
 		document.body.style.removeProperty("--background-primary");
 		document.body.style.removeProperty("--text-normal");
-		document.documentElement.style.removeProperty("--incsearch-pdf-secondary-fill");
+		document.documentElement.style.removeProperty("--incsearch-pdf-token-fill");
 	});
 
 	it("reuses outline contrast logic against white instead of the dark theme background", () => {
@@ -94,14 +94,14 @@ describe("PDF colors against a white page", () => {
 		expect(el.style.getPropertyValue("--incsearch-current-outline-resolved")).toBe(
 			resolveOutlineColor("#ffffff", "rgb(46, 51, 56)")
 		);
-		expect(document.documentElement.style.getPropertyValue("--incsearch-pdf-secondary-fill")).toBe(
-			expected.fillCss
+		expect(document.documentElement.style.getPropertyValue("--incsearch-pdf-token-fill")).toBe(
+			expected.tokenFillCss
 		);
 
 		clearPdfColors(el);
 
 		expect(el.style.getPropertyValue("--incsearch-secondary-fill")).toBe("");
-		expect(document.documentElement.style.getPropertyValue("--incsearch-pdf-secondary-fill")).toBe(
+		expect(document.documentElement.style.getPropertyValue("--incsearch-pdf-token-fill")).toBe(
 			""
 		);
 	});

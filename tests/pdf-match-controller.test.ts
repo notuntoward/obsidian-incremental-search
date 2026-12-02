@@ -310,17 +310,20 @@ describe("decorateNativeSelectedHighlightFragments", () => {
 		decorateNativeSelectedHighlightFragments(container, "significance");
 
 		const overlays = layer.querySelectorAll<HTMLElement>(".incsearch-pdf-fragment-overlay");
-		expect(overlays).toHaveLength(2);
-		expect(overlays[0].classList.contains("is-current")).toBe(true);
+		expect(overlays).toHaveLength(1);
+		expect(overlays[0].classList.contains("is-secondary")).toBe(true);
 		expect(overlays[0].style.cssText).toContain("left: 45px");
-		expect(overlays[0].style.cssText).toContain("top: 40px");
-		expect(overlays[0].style.cssText).toContain("width: 65px");
-		expect(overlays[0].style.cssText).toContain("height: 16px");
-		expect(overlays[1].classList.contains("is-secondary")).toBe(true);
-		expect(fragments.slice(0, 6).every((el) => el.classList.contains("incsearch-pdf-fragment-covered"))).toBe(true);
+		expect(overlays[0].style.cssText).toContain("top: 90px");
+		const outline = layer.querySelectorAll<SVGElement>(".incsearch-pdf-current-outline");
+		expect(outline).toHaveLength(1);
+		// One row in layer coordinates: (98.5..231.5, 98.5..133.5) client px at scale 2.
+		expect(outline[0].querySelector("path")?.getAttribute("d")).toMatch(/^M\S+ 39\.25 .*Q44\.25 39\.25 /);
+		expect(fragments.slice(0, 3).every((el) => el.classList.contains("incsearch-pdf-outlined"))).toBe(true);
+		expect(fragments.slice(3, 6).every((el) => el.classList.contains("incsearch-pdf-fragment-covered"))).toBe(true);
 		expect(fragments[6].classList.contains("incsearch-pdf-fragment-covered")).toBe(false);
 		decorateNativeSelectedHighlightFragments(container, "significance");
-		expect(layer.querySelectorAll(".incsearch-pdf-fragment-overlay")).toHaveLength(2);
+		expect(layer.querySelectorAll(".incsearch-pdf-fragment-overlay")).toHaveLength(1);
+		expect(layer.querySelectorAll(".incsearch-pdf-current-outline")).toHaveLength(1);
 	});
 
 	it("keeps line-wrapped fragments and unrelated nearby matches separate", () => {
@@ -351,32 +354,34 @@ describe("decorateNativeSelectedHighlightFragments", () => {
 		expect(layer.querySelectorAll(".incsearch-pdf-fragment-covered")).toHaveLength(0);
 	});
 
-	it("joins touching same-line fragments but preserves real line breaks", () => {
+	const outlinedLayer = (html: string, bounds: number[][]) => {
 		const container = document.createElement("div");
-		container.innerHTML = `<div class="textLayer">
-			<span id="a" class="highlight begin selected"></span>
-			<span id="b" class="highlight middle selected"></span>
-			<span id="c" class="highlight end selected"></span>
-		</div>`;
-		const a = container.querySelector<HTMLElement>("#a")!;
-		const b = container.querySelector<HTMLElement>("#b")!;
-		const c = container.querySelector<HTMLElement>("#c")!;
-		a.getBoundingClientRect = () => ({
-			left: 10, right: 50, top: 10, bottom: 30, width: 40, height: 20,
+		container.innerHTML = `<div class="textLayer">${html}</div>`;
+		const layer = container.querySelector<HTMLElement>(".textLayer")!;
+		Object.defineProperties(layer, { offsetWidth: { value: 1000 }, offsetHeight: { value: 1000 } });
+		layer.getBoundingClientRect = () => ({
+			left: 0, top: 0, right: 1000, bottom: 1000, width: 1000, height: 1000,
 		} as DOMRect);
-		b.getBoundingClientRect = () => ({
-			left: 60, right: 100, top: 10, bottom: 30, width: 40, height: 20,
-		} as DOMRect);
-		c.getBoundingClientRect = () => ({
-			left: 10, right: 60, top: 35, bottom: 55, width: 50, height: 20,
-		} as DOMRect);
-
+		layer.querySelectorAll<HTMLElement>(".highlight").forEach((fragment, i) => {
+			const [left, right, top, bottom] = bounds[i];
+			fragment.getBoundingClientRect = () => ({
+				left, right, top, bottom, width: right - left, height: bottom - top,
+			} as DOMRect);
+		});
 		decorateNativeSelectedHighlightFragments(container);
+		const paths = Array.from(layer.querySelectorAll(".incsearch-pdf-current-outline path"), (path) => path.getAttribute("d") ?? "");
+		return { layer, paths, subpaths: paths.join(" ").match(/M/g)?.length ?? 0 };
+	};
 
-		expect(a.classList.contains("incsearch-join-next")).toBe(true);
-		expect(b.classList.contains("incsearch-join-prev")).toBe(true);
-		expect(b.classList.contains("incsearch-join-next")).toBe(false);
-		expect(c.classList.contains("incsearch-join-prev")).toBe(false);
+	it("outlines word-separated fragments and a wrapped next line as one shape", () => {
+		const { layer, paths, subpaths } = outlinedLayer(`
+			<span class="highlight begin selected"></span>
+			<span class="highlight middle selected"></span>
+			<span class="highlight end selected"></span>`,
+		[[10, 50, 10, 30], [60, 100, 10, 30], [10, 60, 35, 55]]);
+		expect(paths).toHaveLength(1);
+		expect(subpaths).toBe(1);
+		expect(layer.querySelectorAll(".incsearch-pdf-outlined")).toHaveLength(3);
 	});
 
 	it("highlights wildcard query tokens inside native selected fragments", () => {
@@ -472,26 +477,43 @@ describe("decorateNativeSelectedHighlightFragments", () => {
 		expect(container.querySelector(".highlight")?.textContent).toBe("and meta");
 	});
 
-	it("flattens only the facing corners when neighboring line boxes touch", () => {
+	it("merges overlapping wrapped lines but keeps a non-overlapping wrap separate", () => {
+		const overlapping = outlinedLayer(`
+			<span class="highlight begin selected">plugin</span>
+			<span class="highlight end selected"> something and</span>`,
+		[[640, 780, 100, 125], [65, 650, 127, 152]]);
+		expect(overlapping.subpaths).toBe(1);
+		const disjoint = outlinedLayer(`
+			<span class="highlight begin selected">plugin</span>
+			<span class="highlight end selected"> and</span>`,
+		[[640, 780, 100, 125], [65, 300, 127, 152]]);
+		expect(disjoint.paths).toHaveLength(1);
+		expect(disjoint.subpaths).toBe(2);
+	});
+
+	it("fills found wildcard tokens and the visible prefix of a cut-off final token", () => {
 		const container = document.createElement("div");
 		container.innerHTML = `<div class="textLayer">
-			<span id="first" class="highlight begin selected">plugin</span>
-			<span id="second" class="highlight end selected"> something and</span>
+			<span class="highlight begin selected">the two</span>
+			<span class="highlight end selected">total MW availa</span>
 		</div>`;
-		const first = container.querySelector<HTMLElement>("#first")!;
-		const second = container.querySelector<HTMLElement>("#second")!;
-		first.getBoundingClientRect = () => ({
-			left: 640, right: 780, top: 100, bottom: 125, width: 140, height: 25,
-		} as DOMRect);
-		second.getBoundingClientRect = () => ({
-			left: 65, right: 650, top: 127, bottom: 152, width: 585, height: 25,
-		} as DOMRect);
+		const registeredRanges: Range[][] = [];
+		Object.defineProperty(window, "CSS", {
+			configurable: true,
+			value: { highlights: { delete: vi.fn(), set: vi.fn() } },
+		});
+		Object.defineProperty(window, "Highlight", {
+			configurable: true,
+			value: class {
+				constructor(...ranges: Range[]) {
+					registeredRanges.push(ranges);
+				}
+			},
+		});
 
-		decorateNativeSelectedHighlightFragments(container);
+		decorateNativeSelectedHighlightFragments(container, "the two available");
 
-		expect(first.classList.contains("incsearch-line-join-next")).toBe(true);
-		expect(second.classList.contains("incsearch-line-join-prev")).toBe(true);
-		expect(first.classList.contains("incsearch-join-next")).toBe(false);
+		expect(registeredRanges[0].map((range) => range.toString())).toEqual(["the", "two", "availa"]);
 	});
 });
 
@@ -547,7 +569,7 @@ describe("PDF Match Controller (Native Find & Built-in Geometry)", () => {
 		controller.selectAndScrollMatch(fragments[0], 1);
 
 		expect(fragments.every((fragment) => fragment.classList.contains("selected"))).toBe(true);
-		expect(layer.querySelector(".incsearch-pdf-fragment-overlay.is-current")).not.toBeNull();
+		expect(layer.querySelector(".incsearch-pdf-current-outline")).not.toBeNull();
 		expect(layer.querySelector(".incsearch-pdf-fragment-overlay.is-secondary")).toBeNull();
 		controller.destroy();
 	});

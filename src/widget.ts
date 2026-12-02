@@ -1,5 +1,5 @@
 import { EditorView } from "@codemirror/view";
-import { App, Notice, Platform, setIcon } from "obsidian";
+import { App, Notice, Platform, Scope, setIcon } from "obsidian";
 import { renderKeyHints } from "commons/modal";
 import { searchExitAction } from "commons/search";
 import { searchKeyHints } from "./search-controls";
@@ -256,10 +256,10 @@ export function createHtmlSessionController(
 			controller.setAllMatchesDisplayMode(mode);
 			await plugin.saveSettings();
 		},
-		accept() {
+		accept(refocus = true) {
 			logDebug("widget", "createHtmlSessionController: accept called");
 			saveQueryIfNeeded();
-			controller.accept();
+			controller.accept(refocus);
 			onClose();
 		},
 		cancel() {
@@ -452,32 +452,39 @@ export function renderSearchWidget(
 	const keyTarget = doc.defaultView ?? doc;
 
 	const onGlobalKeyDown = (evt: KeyboardEvent) => {
+		if (evt.defaultPrevented || !evt.composedPath().includes(el)) return false;
 		const isCtrlOrMeta = evt.ctrlKey || evt.metaKey;
-		// Capture before Obsidian's document shortcut handling can swallow cancel.
-		if (isCtrlOrMeta && evt.key.toLowerCase() === "g" && evt.composedPath().includes(el)) {
+		const isEnter = evt.key === "Enter" || evt.code === "Enter" || evt.code === "NumpadEnter";
+		if (isCtrlOrMeta && evt.key.toLowerCase() === "g") {
 			evt.preventDefault();
 			evt.stopImmediatePropagation();
 			logDebug("widget", "Ctrl/Cmd+G: cancelling incremental search");
 			controller.cancel();
-			return;
+			return true;
 		}
-		const isEnter =
-			evt.key === "Enter" ||
-			evt.code === "Enter" ||
-			evt.code === "NumpadEnter";
 		if (isCtrlOrMeta && isEnter) {
 			logDebug("widget", "globalKeyDown: Ctrl+Enter demand highlights toggle");
 			evt.preventDefault();
 			evt.stopPropagation();
 			evt.stopImmediatePropagation();
 			controller.toggleDemandHighlights();
+			return true;
 		}
+		if (evt.key === "F3" || (isEnter && evt.target === input) || evt.key === "Escape") {
+			evt.preventDefault();
+			evt.stopImmediatePropagation();
+			if (evt.key === "F3") controller.advance(evt.shiftKey ? "backward" : "forward");
+			else {
+				const action = searchExitAction(isEnter ? "Enter" : "Escape", evt.shiftKey, settings.searchExitBehavior);
+				if (action === "next" || action === "previous") controller.advance(action === "previous" ? "backward" : "forward");
+				else if (action === "accept") controller.accept();
+				else controller.cancel();
+			}
+			updateCounter();
+			return true;
+		}
+		return false;
 	};
-	keyTarget.addEventListener("keydown", onGlobalKeyDown, { capture: true });
-	activeKeyCleanup = () => {
-		keyTarget.removeEventListener("keydown", onGlobalKeyDown, { capture: true });
-	};
-
 	const isObsidianBar = settings.searchInterface === "obsidian";
 	const host = isObsidianBar
 		? container.closest<HTMLElement>(".view-content") ?? container
@@ -488,6 +495,27 @@ export function renderSearchWidget(
 			: "incsearch-widget",
 		attr: { role: "search", "aria-label": "Incremental search" },
 	});
+
+	let activateScope = () => {};
+	const target = el.isConnected ? keyTarget : el;
+	target.addEventListener("keydown", onGlobalKeyDown, { capture: true });
+	activeKeyCleanup = () => target.removeEventListener("keydown", onGlobalKeyDown, { capture: true });
+	if (app?.keymap) {
+		// Obsidian may dispatch a root shortcut before DOM capture listeners run.
+		const scope = new Scope(app.scope);
+		for (const [modifiers, key] of [
+			[["Mod"], "g"], [["Mod"], "Enter"], [[], "Enter"], [["Shift"], "Enter"],
+			[[], "Escape"], [[], "F3"], [["Shift"], "F3"],
+		] as const) {
+			scope.register([...modifiers], key, (event) => onGlobalKeyDown(event) ? false : true);
+		}
+		activateScope = () => app.keymap.pushScope(scope);
+		activeKeyCleanup = () => {
+			target.removeEventListener("keydown", onGlobalKeyDown, { capture: true });
+			app.keymap.popScope(scope);
+		};
+	}
+
 	if (isObsidianBar) {
 		host.prepend(el);
 		host.classList.add("incsearch-bar-host");
@@ -652,59 +680,10 @@ export function renderSearchWidget(
 		if (evt.target !== input) onBlur(evt);
 	});
 
-	el.addEventListener("keydown", (evt: KeyboardEvent) => {
-		const isCtrlOrMeta = evt.ctrlKey || evt.metaKey;
-		const isEnter =
-			evt.key === "Enter" ||
-			evt.code === "Enter" ||
-			evt.code === "NumpadEnter";
-
-		logDebug(
-			"widget",
-			`input keydown: key="${evt.key}", code="${evt.code}", ctrl=${evt.ctrlKey}, meta=${evt.metaKey}, shift=${evt.shiftKey}`
-		);
-
-		if (evt.key === "F3") {
-			evt.preventDefault();
-			evt.stopPropagation();
-			const dir: SearchDirection = evt.shiftKey ? "backward" : "forward";
-			controller.advance(dir);
-			updateCounter();
-			return;
-		}
-
-		if (isCtrlOrMeta && isEnter) {
-			evt.preventDefault();
-			evt.stopPropagation();
-			controller.toggleDemandHighlights();
-			return;
-		}
-
-		if (isEnter) {
-			if (evt.target !== input) return;
-			evt.preventDefault();
-			evt.stopPropagation();
-			const action = searchExitAction("Enter", evt.shiftKey, settings.searchExitBehavior);
-			if (action === "next" || action === "previous") {
-				controller.advance(action === "previous" ? "backward" : "forward");
-				updateCounter();
-			} else {
-				controller.accept();
-			}
-		} else if (evt.key === "Escape") {
-			evt.preventDefault();
-			evt.stopPropagation();
-			if (searchExitAction("Escape", evt.shiftKey, settings.searchExitBehavior) === "accept") {
-				controller.accept();
-			} else {
-				controller.cancel();
-			}
-		}
-	});
-
 	setFocusGuard();
 	logDebug("widget", `renderSearchWidget: focusing input, activeElement before=${describeElement(doc.activeElement)}`);
 	input.focus();
+	activateScope();
 	logDebug("widget", `renderSearchWidget: focused input, activeElement after=${describeElement(doc.activeElement)}`);
 	if (initialQuery.length > 0) {
 		input.select();

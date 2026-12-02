@@ -30,6 +30,7 @@ describe("pop-out window safety (static scan)", () => {
     "src/pdf/pdf-match-controller.ts",
     "src/pdf/pdf-view-adapter.ts",
     "src/html/html-view-adapter.ts",
+    "src/html/html-highlights.ts",
     "src/utils/adaptive-highlight.ts",
     "src/utils/colors.ts"
   ]) {

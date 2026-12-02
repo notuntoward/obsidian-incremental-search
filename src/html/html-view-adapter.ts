@@ -3,7 +3,6 @@ import {
 	findSearchableDocument,
 	findSearchableFrame,
 	findLiteralRanges,
-	matchAllWords,
 	onSearchNavigation,
 	shouldShowAllMatches,
 	type DocumentTextIndex,
@@ -15,33 +14,12 @@ import type {
 	IncrementalSearchSettings,
 	AllMatchesDisplayMode,
 } from "../types";
-import { compileQuery, findMatchesInText, isCaseSensitive } from "../engine";
+import { compileQuery, findMatchesInText } from "../engine";
 import {
 	DEFAULT_SCROLL_PADDING,
-	HTML_ALL_MATCHES_HIGHLIGHT_NAME,
-	HTML_CURRENT_MATCH_HIGHLIGHT_NAME,
-	scrollTargetIntoViewIfNeeded,
+	computeScrollDeltas,
 } from "../utils/scroll";
-
-interface SearchableHtmlWindow extends Window {
-	CSS?: typeof CSS & { highlights?: CssHighlightRegistry };
-	CSSStyleSheet?: new () => CSSStyleSheet;
-	Highlight?: new (...ranges: Range[]) => Highlight;
-	find?: (
-		findString: string,
-		caseSensitive?: boolean,
-		backwards?: boolean,
-		wrap?: boolean,
-		wholeWord?: boolean,
-		searchInFrames?: boolean,
-		showDialog?: boolean
-	) => boolean;
-}
-
-interface CssHighlightRegistry {
-	delete(name: string): boolean;
-	set(name: string, highlight: unknown): void;
-}
+import { HtmlHighlights } from "./html-highlights";
 
 interface SelectionSnapshot {
 	anchorNode: Node;
@@ -76,9 +54,19 @@ export function createHtmlViewAdapter(
 	}
 
 	const selection = htmlDocument.defaultView.getSelection();
+	const hidden = new WeakMap<Element, boolean>();
+	const isHidden = (element: Element): boolean => {
+		const cached = hidden.get(element);
+		if (cached !== undefined) return cached;
+		const style = htmlDocument.defaultView!.getComputedStyle(element);
+		const value = element.matches("[data-hpp-ui], [hidden]") || style.display === "none" ||
+			style.visibility === "hidden" || (element.parentElement ? isHidden(element.parentElement) : false);
+		hidden.set(element, value);
+		return value;
+	};
 	const textIndex = createDocumentTextIndex(
 		htmlDocument.body,
-		(element) => element.closest("[data-hpp-ui]") !== null
+		isHidden,
 	);
 	return {
 		document: htmlDocument,
@@ -92,10 +80,6 @@ export function createHtmlViewAdapter(
 	};
 }
 
-const SIMPLE_WILDCARD_QUERY = /^\S+(?: +\S+)+$/u;
-const DEFAULT_SECONDARY_FILL = "rgba(112, 93, 207, 0.22)";
-const DEFAULT_SECONDARY_EDGE = "rgba(112, 93, 207, 0.50)";
-
 function findHtmlMatches(
 	text: string,
 	query: string,
@@ -108,19 +92,13 @@ function findHtmlMatches(
 	const compiled = compileQuery(query, options);
 	if (!compiled) return [];
 
-	if (compiled.type === "literal") {
-		return findLiteralRanges(text, query)
-			.filter(([from, to]) => !compiled.caseSensitive || text.slice(from, to) === query)
+	if (compiled.type === "literal" || compiled.tokens?.length === 1) {
+		const needle = compiled.needle ? query : compiled.tokens?.[0] ?? query;
+		return findLiteralRanges(text, needle)
+			.filter(([from, to]) => !compiled.caseSensitive || text.slice(from, to) === needle)
 			.map(([from, to]) => ({ from, to }));
 	}
 
-	if (
-		settings.spaceAsWildcard &&
-		SIMPLE_WILDCARD_QUERY.test(query) &&
-		!matchAllWords(text, query)
-	) {
-		return [];
-	}
 	return findMatchesInText(text, compiled, options);
 }
 
@@ -133,11 +111,6 @@ function getSelectionSnapshot(document: Document): SelectionSnapshot | null {
 		focusNode: selection.focusNode,
 		focusOffset: selection.focusOffset,
 	};
-}
-
-function getCssHighlightApi(document: Document) {
-	const view = document.defaultView as SearchableHtmlWindow | null;
-	return { Highlight: view?.Highlight, registry: view?.CSS?.highlights };
 }
 
 export class HtmlSearchController {
@@ -153,8 +126,11 @@ export class HtmlSearchController {
 	onStateChange?: (() => void) | null;
 
 	private readonly originSelection: SelectionSnapshot | null;
-	private readonly originOffset: number;
-	private readonly styleSheet: CSSStyleSheet | null;
+	private anchorOffset: number | null;
+	private readonly originScroll: { left: number; top: number };
+	private readonly nestedScroll: { element: Element; left: number; top: number }[];
+	private readonly highlights: HtmlHighlights;
+	private matchOptions: string;
 	private readonly removeNavigationListener: () => void;
 	private destroyed = false;
 
@@ -173,8 +149,18 @@ export class HtmlSearchController {
 			isDemandPeekActive: false,
 		};
 		this.originSelection = getSelectionSnapshot(adapter.document);
-		this.originOffset = adapter.selectionOffset;
-		this.styleSheet = this.installStyles();
+		this.anchorOffset = this.originOffset(direction);
+		const win = adapter.document.defaultView!;
+		this.originScroll = { left: win.scrollX, top: win.scrollY };
+		this.nestedScroll = Array.from(adapter.document.body.querySelectorAll("*"))
+			.filter((element) => {
+				const style = win.getComputedStyle(element);
+				return element.scrollTop !== 0 || element.scrollLeft !== 0 ||
+					/(auto|scroll|hidden)/.test(style.overflow + style.overflowX + style.overflowY);
+			})
+			.map((element) => ({ element, left: element.scrollLeft, top: element.scrollTop }));
+		this.highlights = new HtmlHighlights(adapter.document, adapter.textIndex, adapter.containerEl, settings);
+		this.matchOptions = this.getMatchOptions();
 		this.removeNavigationListener = onSearchNavigation(
 			adapter.iframe,
 			(nextDirection, checking) => {
@@ -197,30 +183,23 @@ export class HtmlSearchController {
 
 	search(query: string, direction: SearchDirection): void {
 		if (this.destroyed) return;
-		const previousMatch = this.state.matches[this.state.activeIndex] ?? null;
+		const fromOrigin = !this.state.query && this.originSelection !== null;
+		if (!this.state.query) this.anchorOffset = this.originOffset(direction);
 		this.state.query = query;
 		this.state.direction = direction;
 		this.state.matches = findHtmlMatches(this.adapter.textIndex.text, query, this.settings);
 		this.state.activeIndex = -1;
 		if (this.state.matches.length === 0) {
+			if (!query) this.anchorOffset = this.originOffset(direction);
 			this.updateHighlights();
 			this.onStateChange?.();
 			return;
 		}
 
-		const nativeFound = this.findNativeMatch(query, direction);
-		const nativeIndex = nativeFound ? this.indexAtSelection() : -1;
-		if (nativeIndex >= 0) {
-			this.state.activeIndex = nativeIndex;
-		} else {
-			const start = previousMatch
-				? direction === "forward"
-					? previousMatch.to
-					: previousMatch.from
-				: this.originOffset;
-			this.state.activeIndex = this.findNextIndex(start, direction);
-			this.selectCurrentMatch();
-		}
+		this.state.activeIndex = this.anchorOffset === null
+			? this.findViewportIndex(direction)
+			: this.findNextIndex(this.anchorOffset, direction, !fromOrigin);
+		this.anchorOffset = this.state.matches[this.state.activeIndex].from;
 		this.updateHighlights();
 		this.scrollCurrentMatch();
 		this.onStateChange?.();
@@ -235,29 +214,21 @@ export class HtmlSearchController {
 		}
 
 		const currentIndex = this.state.activeIndex;
-		const nativeFound = this.findNativeMatch(this.state.query, direction);
-		const nativeIndex = nativeFound ? this.indexAtSelection() : -1;
-		const fallbackIndex =
+		this.state.activeIndex =
 			currentIndex < 0
 				? direction === "forward"
 					? 0
 					: this.state.matches.length - 1
 				: (currentIndex + (direction === "forward" ? 1 : -1) + this.state.matches.length) %
 					this.state.matches.length;
-		this.state.activeIndex =
-			nativeIndex >= 0 && (nativeIndex !== currentIndex || this.state.matches.length === 1)
-				? nativeIndex
-				: fallbackIndex;
-		if (nativeIndex < 0 || (nativeIndex === currentIndex && this.state.matches.length > 1)) {
-			this.selectCurrentMatch();
-		}
+		this.anchorOffset = this.state.matches[this.state.activeIndex].from;
 		this.updateHighlights();
 		this.scrollCurrentMatch();
 		this.onStateChange?.();
 	}
 
 	toggleDemandHighlights(): void {
-		if (this.destroyed) return;
+		if (this.destroyed || this.settings.allMatchesDisplayMode !== "on-demand") return;
 		this.state.isDemandPeekActive = !this.state.isDemandPeekActive;
 		this.updateHighlights();
 		this.onStateChange?.();
@@ -266,16 +237,37 @@ export class HtmlSearchController {
 	setAllMatchesDisplayMode(mode: AllMatchesDisplayMode): void {
 		if (this.destroyed) return;
 		this.settings.allMatchesDisplayMode = mode;
+		this.state.isDemandPeekActive = false;
 		this.updateHighlights();
+		this.onStateChange?.();
 	}
 
-	accept(): void {
+	refreshSettings(): void {
+		if (this.destroyed) return;
+		const options = this.getMatchOptions();
+		if (options !== this.matchOptions) {
+			this.matchOptions = options;
+			this.search(this.state.query, this.state.direction);
+		} else this.updateHighlights();
+	}
+
+	accept(refocus = true): void {
+		if (this.destroyed) return;
+		if (refocus) {
+			this.placeCaretAfterMatch();
+			this.adapter.iframe.focus({ preventScroll: true });
+		}
 		this.destroy();
 	}
 
 	cancel(): void {
 		if (this.destroyed) return;
 		this.restoreOriginSelection();
+		for (const { element, left, top } of this.nestedScroll) {
+			element.scrollTo({ left, top, behavior: "instant" });
+		}
+		this.adapter.document.defaultView?.scrollTo({ ...this.originScroll, behavior: "instant" });
+		this.adapter.iframe.focus({ preventScroll: true });
 		this.destroy();
 	}
 
@@ -283,150 +275,127 @@ export class HtmlSearchController {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		this.removeNavigationListener();
-		const registry = getCssHighlightApi(this.adapter.document).registry;
-		registry?.delete(HTML_ALL_MATCHES_HIGHLIGHT_NAME);
-		registry?.delete(HTML_CURRENT_MATCH_HIGHLIGHT_NAME);
-		if (this.styleSheet) {
-			const stylesheets = this.adapter.document.adoptedStyleSheets;
-			this.adapter.document.adoptedStyleSheets = stylesheets.filter(
-				(stylesheet) => stylesheet !== this.styleSheet
-			);
-		}
+		this.highlights.clear();
 		this.onStateChange = null;
 	}
 
-	private installStyles(): CSSStyleSheet | null {
-		const htmlDocument = this.adapter.document;
-		const view = htmlDocument.defaultView as SearchableHtmlWindow | null;
-		const StyleSheet = view?.CSSStyleSheet;
-		const currentStyleSheets = htmlDocument.adoptedStyleSheets;
-		if (!StyleSheet || !Array.isArray(currentStyleSheets)) return null;
-
-		const styleSheet = new StyleSheet();
-		const hostWindow = this.adapter.containerEl.ownerDocument.defaultView;
-		const hostStyle = hostWindow?.getComputedStyle(this.adapter.containerEl);
-		const secondaryFill =
-			hostStyle?.getPropertyValue("--incsearch-secondary-fill").trim() ||
-			DEFAULT_SECONDARY_FILL;
-		const secondaryEdge =
-			hostStyle?.getPropertyValue("--incsearch-secondary-edge").trim() ||
-			DEFAULT_SECONDARY_EDGE;
-		styleSheet.replaceSync(
-			[
-				"::highlight(" +
-					HTML_ALL_MATCHES_HIGHLIGHT_NAME +
-					") { background-color: " +
-					secondaryFill +
-					"; color: inherit; }",
-				"::highlight(" +
-					HTML_CURRENT_MATCH_HIGHLIGHT_NAME +
-					") { background-color: " +
-					secondaryEdge +
-					"; color: inherit; }",
-			].join("\n")
-		);
-		htmlDocument.adoptedStyleSheets = [...currentStyleSheets, styleSheet];
-		return styleSheet;
+	private getMatchOptions(): string {
+		return JSON.stringify([this.settings.spaceAsWildcard, this.settings.maxGapWords]);
 	}
 
-	private findNativeMatch(query: string, direction: SearchDirection): boolean {
-		if (!query || /\s/u.test(query)) return false;
-		const view = this.adapter.document.defaultView as SearchableHtmlWindow | null;
-		return (
-			view?.find?.(
-				query,
-				isCaseSensitive(query),
-				direction === "backward",
-				true,
-				false,
-				false,
-				false
-			) ?? false
-		);
-	}
-
-	private indexAtSelection(): number {
-		const selection = this.adapter.document.getSelection();
-		if (!selection?.anchorNode || !selection.focusNode || selection.rangeCount === 0) return -1;
-		const anchor = this.adapter.textIndex.offsetAt(
-			selection.anchorNode,
-			selection.anchorOffset
-		);
+	private originOffset(direction: SearchDirection): number | null {
+		const selection = this.originSelection;
+		if (!selection) return null;
+		const anchor = this.adapter.textIndex.offsetAt(selection.anchorNode, selection.anchorOffset);
 		const focus = this.adapter.textIndex.offsetAt(selection.focusNode, selection.focusOffset);
-		if (anchor === null || focus === null) return -1;
-		const start = Math.min(anchor, focus);
-		const end = Math.max(anchor, focus);
-		return this.state.matches.findIndex((match) => match.from === start && match.to === end);
+		if (anchor === null || focus === null) return null;
+		return direction === "forward" ? Math.max(anchor, focus) : Math.min(anchor, focus);
 	}
 
-	private findNextIndex(start: number, direction: SearchDirection): number {
+	private findNextIndex(start: number, direction: SearchDirection, includeCurrent = true): number {
 		const matches = this.state.matches;
 		if (direction === "forward") {
 			const index = matches.findIndex((match) => match.from >= start);
 			return index < 0 ? 0 : index;
 		}
 		for (let index = matches.length - 1; index >= 0; index--) {
-			if (matches[index].to <= start) return index;
+			if ((includeCurrent ? matches[index].from : matches[index].to) <= start) return index;
 		}
 		return matches.length - 1;
 	}
 
-	private selectCurrentMatch(): Range | null {
+	private findViewportIndex(direction: SearchDirection): number {
+		const win = this.adapter.document.defaultView!;
+		const visible = this.state.matches.map((match, index) => {
+			const range = this.adapter.textIndex.rangeFor(match.from, match.to);
+			const rect = range?.getBoundingClientRect();
+			return rect && rect.bottom > 0 && rect.top < win.innerHeight &&
+				rect.right > 0 && rect.left < win.innerWidth ? index : -1;
+		}).filter((index) => index >= 0);
+		if (visible.length) return direction === "forward" ? visible[0] : visible[visible.length - 1];
+		const below = this.state.matches.findIndex((match) =>
+			(this.adapter.textIndex.rangeFor(match.from, match.to)?.getBoundingClientRect().top ?? -1) >= 0);
+		return direction === "forward"
+			? below < 0 ? 0 : below
+			: below <= 0 ? this.state.matches.length - 1 : below - 1;
+	}
+
+	/**
+	 * Like the Markdown cursor, leave a caret after the accepted match rather than
+	 * selecting it; a text selection would open the host's selection toolbar.
+	 */
+	private placeCaretAfterMatch(): void {
 		const match = this.state.matches[this.state.activeIndex];
-		if (!match) return null;
+		if (!match) return;
 		const range = this.adapter.textIndex.rangeFor(match.from, match.to);
-		if (!range) return null;
+		if (!range) return;
+		range.collapse(false);
 		const selection = this.adapter.document.getSelection();
 		if (selection) {
 			selection.removeAllRanges();
 			selection.addRange(range);
 		}
-		return range;
 	}
 
 	private updateHighlights(): void {
-		const { Highlight, registry } = getCssHighlightApi(this.adapter.document);
-		registry?.delete(HTML_ALL_MATCHES_HIGHLIGHT_NAME);
-		registry?.delete(HTML_CURRENT_MATCH_HIGHLIGHT_NAME);
-		if (!Highlight || !registry) return;
-
-		const active = this.state.matches[this.state.activeIndex];
-		const activeRange = active ? this.adapter.textIndex.rangeFor(active.from, active.to) : null;
-		if (activeRange) {
-			const current = new Highlight(activeRange);
-			current.priority = 1;
-			registry.set(HTML_CURRENT_MATCH_HIGHLIGHT_NAME, current);
-		}
-
 		const showAll = shouldShowAllMatches(
 			this.settings.allMatchesDisplayMode,
 			this.state.isDemandPeekActive
 		);
-		if (showAll) {
-			const ranges = this.state.matches
-				.map((match) => this.adapter.textIndex.rangeFor(match.from, match.to))
-				.filter((range): range is Range => range !== null);
-			if (ranges.length > 0)
-				registry.set(HTML_ALL_MATCHES_HIGHLIGHT_NAME, new Highlight(...ranges));
-		}
+		this.highlights.show(this.state.matches, this.state.activeIndex, showAll);
 	}
 
 	private scrollCurrentMatch(): void {
 		const match = this.state.matches[this.state.activeIndex];
 		const range = match ? this.adapter.textIndex.rangeFor(match.from, match.to) : null;
 		if (!range) return;
-		scrollTargetIntoViewIfNeeded(
-			range.getBoundingClientRect(),
-			this.adapter.document.documentElement,
-			{
-				padding: DEFAULT_SCROLL_PADDING,
-			}
-		);
+		const doc = this.adapter.document;
+		const win = doc.defaultView!;
+		for (let element = range.startContainer.parentElement; element && element !== doc.body &&
+			element !== doc.documentElement; element = element.parentElement) {
+			const style = win.getComputedStyle(element);
+			const scrollX = /(auto|scroll|hidden)/.test(style.overflowX) && element.scrollWidth > element.clientWidth;
+			const scrollY = /(auto|scroll|hidden)/.test(style.overflowY) && element.scrollHeight > element.clientHeight;
+			if (!scrollX && !scrollY) continue;
+			const bounds = element.getBoundingClientRect();
+			const scaleX = element.offsetWidth ? bounds.width / element.offsetWidth : 1;
+			const scaleY = element.offsetHeight ? bounds.height / element.offsetHeight : 1;
+			const viewport = {
+				left: bounds.left + element.clientLeft * scaleX,
+				top: bounds.top + element.clientTop * scaleY,
+				right: bounds.left + (element.clientLeft + element.clientWidth) * scaleX,
+				bottom: bounds.top + (element.clientTop + element.clientHeight) * scaleY,
+			};
+			const delta = computeScrollDeltas(range.getBoundingClientRect(), viewport);
+			element.scrollBy({
+				left: scrollX ? delta.deltaX / scaleX : 0,
+				top: scrollY ? delta.deltaY / scaleY : 0,
+				behavior: "instant",
+			});
+		}
+		const frameRect = this.adapter.iframe.getBoundingClientRect();
+		const widget = this.adapter.containerEl.querySelector(".incsearch-widget")?.getBoundingClientRect();
+		const scaleX = frameRect.width / win.innerWidth || 1;
+		const scaleY = frameRect.height / win.innerHeight || 1;
+		const delta = computeScrollDeltas(range.getBoundingClientRect(), {
+			left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight,
+		}, {
+			padding: DEFAULT_SCROLL_PADDING,
+			widgetRect: widget ? {
+				left: (widget.left - frameRect.left) / scaleX,
+				right: (widget.right - frameRect.left) / scaleX,
+				top: (widget.top - frameRect.top) / scaleY,
+				bottom: (widget.bottom - frameRect.top) / scaleY,
+			} : null,
+		});
+		if (delta.deltaX || delta.deltaY) win.scrollBy({ left: delta.deltaX, top: delta.deltaY, behavior: "instant" });
+		this.highlights.refresh();
 	}
 
 	private restoreOriginSelection(): void {
 		const snapshot = this.originSelection;
 		const selection = this.adapter.document.getSelection();
+		selection?.removeAllRanges();
 		if (
 			!snapshot ||
 			!selection ||
@@ -434,7 +403,6 @@ export class HtmlSearchController {
 			!snapshot.focusNode.isConnected
 		)
 			return;
-		selection.removeAllRanges();
 		if (typeof selection.setBaseAndExtent === "function") {
 			selection.setBaseAndExtent(
 				snapshot.anchorNode,

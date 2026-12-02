@@ -25,9 +25,27 @@ export type SecondaryStyle = {
 	fillCss: string;
 	edgeCss: string;
 	useUnderline: boolean;
+	/**
+	 * Fill for the words inside the current match. Markdown, PDF and HTML keep it
+	 * even when the legibility check removes other-match fills, because the
+	 * outlined current match must still show which words matched; only an
+	 * explicit underline style removes it.
+	 */
+	tokenFillCss: string;
 	fillRgba: RGBA;
 	edgeRgba: RGBA;
 };
+
+/** Set where `useUnderline` turns other-match fills into dotted underlines. */
+export const SECONDARY_UNDERLINE_CLASS = "incsearch-secondary-style-underline";
+/** Set where current-match words have no fill and are underlined instead. */
+export const TOKEN_UNDERLINE_CLASS = "incsearch-token-style-underline";
+
+/** Shared by the Markdown and PDF painters; HTML paints the same choice itself. */
+export function applyUnderlineClasses(el: HTMLElement, style: SecondaryStyle | null): void {
+	el.classList.toggle(SECONDARY_UNDERLINE_CLASS, !!style?.useUnderline);
+	el.classList.toggle(TOKEN_UNDERLINE_CLASS, style?.tokenFillCss === "transparent");
+}
 
 export const MIN_DETECTABLE_DIFFERENCE = 1.12;
 export const MIN_TEXT_CONTRAST = 4.5;
@@ -623,6 +641,17 @@ export function buildSecondaryStyle(
 	measured: MeasuredAppearance,
 	settings?: Partial<IncrementalSearchSettings>
 ): SecondaryStyle {
+	const style = buildOtherMatchStyle(measured, settings);
+	const tokenFillCss = style.useUnderline && (settings?.secondaryEnforceLegibility ?? true)
+		? buildOtherMatchStyle(measured, { ...settings, secondaryEnforceLegibility: false }).fillCss
+		: style.fillCss;
+	return { ...style, tokenFillCss };
+}
+
+function buildOtherMatchStyle(
+	measured: MeasuredAppearance,
+	settings?: Partial<IncrementalSearchSettings>
+): Omit<SecondaryStyle, "tokenFillCss"> {
 	const styleMode: SecondaryHighlightStyle = settings?.secondaryHighlightStyle ?? "adaptive";
 	const prominence = Math.max(0.2, Math.min(1.0, settings?.secondaryProminence ?? 0.75));
 	const enforceLegibility = settings?.secondaryEnforceLegibility ?? true;
@@ -833,8 +862,10 @@ export function applySecondaryStyle(style: SecondaryStyle, target?: Document | H
 	if (!doc || !doc.documentElement || !doc.body) {
 		return;
 	}
-	doc.documentElement.style.setProperty("--incsearch-secondary-fill", style.fillCss);
-	doc.documentElement.style.setProperty("--incsearch-secondary-edge", style.edgeCss);
-	doc.body.style.setProperty("--incsearch-secondary-fill", style.fillCss);
-	doc.body.style.setProperty("--incsearch-secondary-edge", style.edgeCss);
+	for (const el of [doc.documentElement, doc.body]) {
+		el.style.setProperty("--incsearch-secondary-fill", style.fillCss);
+		el.style.setProperty("--incsearch-secondary-edge", style.edgeCss);
+		el.style.setProperty("--incsearch-token-fill", style.tokenFillCss);
+	}
+	applyUnderlineClasses(doc.body, style);
 }

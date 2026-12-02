@@ -3,6 +3,7 @@ import { forEachWindow } from "commons/windows";
 import { dispatchSearchNavigation, findSearchableFrame, searchRepeatAction } from "commons/search";
 import { Plugin, PluginSettingTab, App, Editor, Notice, Setting, View, type SettingDefinitionItem, type WorkspaceLeaf } from "obsidian";
 import { EditorView } from "@codemirror/view";
+import { currentMatchOutlinePlugin } from "./markdown-outline";
 import {
 	IncrementalSearchSettings,
 	DEFAULT_SETTINGS,
@@ -102,12 +103,13 @@ export default class IncrementalSearchPlugin extends Plugin {
 	async onload() {
 		await this.loadSettings();
 
-		this.registerEditorExtension([searchSessionField, searchHighlightPlugin]);
+		this.registerEditorExtension([searchSessionField, searchHighlightPlugin, currentMatchOutlinePlugin]);
 
 		this.app.workspace.onLayoutReady(() => {
 			updateResolvedOutlineColor();
 			getOrComputeSecondaryStyle(this.settings);
 			this.refreshAllPdfColors();
+			this.htmlController?.refreshSettings();
 		});
 
 		this.registerEvent(
@@ -116,6 +118,7 @@ export default class IncrementalSearchPlugin extends Plugin {
 				updateResolvedOutlineColor();
 				getOrComputeSecondaryStyle(this.settings);
 				this.refreshAllPdfColors();
+				this.htmlController?.refreshSettings();
 			})
 		);
 
@@ -278,8 +281,12 @@ export default class IncrementalSearchPlugin extends Plugin {
 		const activeEl = activeDocument.activeElement;
 		logDebug("main", `getActiveTarget: activeElement=${describeElement(activeEl)}`);
 
-		// 1. If document.activeElement is inside a specific workspace leaf, use that leaf
-		if (activeEl && activeEl !== activeDocument.body) {
+		// A background document retains activeElement after a pop-out interaction.
+		// Prefer the interacted leaf when the workspace independently agrees.
+		const preferInteracted = this.lastInteractedLeaf &&
+			this.lastInteractedLeaf === this.app.workspace.getMostRecentLeaf?.() &&
+			!isLeafDetached(this.lastInteractedLeaf);
+		if (activeEl && activeEl !== activeDocument.body && !preferInteracted) {
 			const focusedLeaves: WorkspaceLeaf[] = [];
 			this.app.workspace.iterateAllLeaves?.((leaf) => {
 				if (getRuntimeLeaf(leaf).containerEl?.contains(activeEl)) {
@@ -303,7 +310,6 @@ export default class IncrementalSearchPlugin extends Plugin {
 			}
 		}
 
-		// 2. If the user recently clicked/interacted with a specific leaf
 		const lastInteractedRuntime = this.lastInteractedLeaf
 			? getRuntimeLeaf(this.lastInteractedLeaf)
 			: null;
@@ -494,12 +500,16 @@ export default class IncrementalSearchPlugin extends Plugin {
 		this.htmlController = controller;
 		const startingQuery = adapter.selectedText;
 		logDebug("main", "invokeHtml: rendering HTML widget with startingQuery=\"" + startingQuery + "\"");
-		renderHtmlWidget(controller, this, startingQuery, direction, () => {
+		this.renderHtmlSearchWidget(controller, startingQuery, direction);
+		if (startingQuery) controller.search(startingQuery, direction);
+	}
+
+	private renderHtmlSearchWidget(controller: HtmlSearchController, query: string, direction: SearchDirection) {
+		renderHtmlWidget(controller, this, query, direction, () => {
 			logDebug("main", "invokeHtml: onClose callback triggered");
 			if (this.htmlController === controller) this.clearHtmlController();
 			removeWidget();
 		});
-		if (startingQuery) controller.search(startingQuery, direction);
 	}
 
 	invokePdf(view: unknown, direction: SearchDirection) {
@@ -731,6 +741,12 @@ export default class IncrementalSearchPlugin extends Plugin {
 		updateResolvedOutlineColor();
 		getOrComputeSecondaryStyle(this.settings);
 		this.refreshAllPdfColors();
+		this.htmlController?.refreshSettings();
+		const widget = getActiveWidget();
+		if (this.htmlController && widget &&
+			widget.classList.contains("incsearch-widget-obsidian") !== (this.settings.searchInterface === "obsidian")) {
+			this.renderHtmlSearchWidget(this.htmlController, this.htmlController.state.query, this.htmlController.state.direction);
+		}
 		await this.saveData(this.settings);
 	}
 

@@ -16,6 +16,7 @@ import {
   setFocusGuard,
 } from "../src/widget";
 import { SearchSessionState } from "../src/types";
+import { Scope } from "./__mocks__/obsidian";
 
 describe("widget: counter & lifecycle", () => {
   let sessionState: SearchSessionState | null = null;
@@ -71,6 +72,45 @@ describe("widget: counter & lifecycle", () => {
 
   afterEach(() => {
     removeAllWidgets();
+  });
+
+  it("installs a native keymap scope after focusing and restores it across repeated searches", () => {
+    const stack: Scope[] = [];
+    const nativeGraphShortcut = vi.fn();
+    const pushScope = vi.fn((scope: Scope) => {
+      expect(document.activeElement?.classList.contains("incsearch-input")).toBe(true);
+      stack.push(scope);
+    });
+    const popScope = vi.fn((scope: Scope) => {
+      expect(stack.pop()).toBe(scope);
+    });
+    mockPlugin.app.keymap = { pushScope, popScope };
+    const nativeDispatcher = (event: KeyboardEvent) => {
+      // Simulate Obsidian's earlier window handler, before any plugin DOM listener.
+      const scope = stack[stack.length - 1];
+      const handler = scope?.handlers.find((entry) => entry.key === event.key);
+      if (handler?.callback(event) === false) return;
+      if (event.ctrlKey && event.key === "g") nativeGraphShortcut();
+    };
+    window.addEventListener("keydown", nativeDispatcher, true);
+    document.body.appendChild(mockView.dom.parentElement);
+    try {
+      for (const searchInterface of ["compact", "obsidian"]) {
+        mockPlugin.settings.searchInterface = searchInterface;
+        renderWidget(mockView, mockPlugin, "word", "forward");
+        getActiveWidget()!.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "g", ctrlKey: true, bubbles: true, cancelable: true,
+        }));
+        expect(getActiveWidget()).toBeNull();
+        expect(stack).toHaveLength(0);
+      }
+      expect(nativeGraphShortcut).not.toHaveBeenCalled();
+      expect(pushScope).toHaveBeenCalledTimes(2);
+      expect(popScope).toHaveBeenCalledTimes(2);
+    } finally {
+      window.removeEventListener("keydown", nativeDispatcher, true);
+      mockView.dom.parentElement.remove();
+    }
   });
 
   it("handles updateWidgetCounter when no widget is rendered", () => {

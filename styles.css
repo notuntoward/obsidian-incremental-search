@@ -38,9 +38,11 @@
   text-decoration: none !important;
 }
 
-.incsearch-match-secondary--underline,
-.incsearch-match-exact.incsearch-match-secondary--underline,
-.incsearch-match-wildcard-word.incsearch-match-secondary--underline {
+/* useUnderline (explicit style or legibility fallback): other matches become
+   dotted underlines; current-match words only when their own fill is off. */
+.incsearch-secondary-style-underline .incsearch-match-exact:not(.is-current),
+.incsearch-secondary-style-underline .incsearch-match-wildcard-word:not(.is-current-token),
+.incsearch-token-style-underline .incsearch-match-wildcard-word.is-current-token {
   background-color: transparent !important;
   box-shadow: none !important;
   text-decoration: underline dotted var(--incsearch-secondary-edge, currentColor) !important;
@@ -85,6 +87,31 @@
   border-radius: var(--radius-s, 4px) !important;
   text-decoration: none !important;
   display: inline;
+}
+
+/* Wrapped current matches: one merged SVG outline (src/markdown-outline.ts)
+   replaces the per-line CSS outline. outline-style keeps outline-color readable. */
+.incsearch-svg-outline-active .incsearch-match-exact.is-current,
+.incsearch-svg-outline-active .incsearch-match-wildcard-span.is-current {
+  outline-style: none !important;
+  box-shadow: none !important;
+}
+
+.incsearch-md-current-outline {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.incsearch-md-current-outline path {
+  fill: none;
+  stroke: var(--incsearch-md-outline, var(--interactive-accent));
+  stroke-linejoin: round;
 }
 
 /* Static show/hide state is expressed with the is-hidden class so that themes
@@ -170,6 +197,10 @@
   font-weight: 600;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+}
+
+.incsearch-match-wildcard-word.is-current-token {
+  background-color: var(--incsearch-token-fill, var(--incsearch-secondary-fill));
 }
 
 .incsearch-match-wildcard-gap,
@@ -436,9 +467,7 @@ mark.incsearch-pdf-secondary,
 }
 
 /* Underline Secondary Style */
-.incsearch-secondary-style-underline mark.incsearch-pdf-secondary,
-.incsearch-secondary-style-underline .textLayer mark.incsearch-pdf-secondary,
-.incsearch-secondary-style-underline .text-layer mark.incsearch-pdf-secondary {
+.incsearch-active-pdf.incsearch-secondary-style-underline mark.incsearch-pdf-secondary {
   background-color: transparent !important;
   box-shadow: none !important;
   text-decoration: underline dotted var(--incsearch-secondary-edge, currentColor) !important;
@@ -494,12 +523,6 @@ mark.incsearch-pdf-secondary,
   border-radius: var(--radius-s, 2px);
 }
 
-.incsearch-active-pdf .incsearch-pdf-fragment-overlay.is-current {
-  outline: 2px solid var(--incsearch-current-outline-resolved, var(--interactive-accent));
-  outline-offset: 1px;
-  border-radius: var(--radius-s, 4px);
-}
-
 .incsearch-active-pdf .incsearch-pdf-fragment-overlay.is-secondary {
   background-color: var(--incsearch-secondary-fill);
   box-shadow: 0 0 0 1px var(--incsearch-secondary-edge, transparent);
@@ -510,40 +533,38 @@ mark.incsearch-pdf-secondary,
 }
 
 ::highlight(incsearch-pdf-current-token) {
-  background-color: var(--incsearch-pdf-secondary-fill, var(--incsearch-secondary-fill));
+  background-color: var(--incsearch-pdf-token-fill, var(--incsearch-secondary-fill));
 }
 
-/* PDF.js can split one selected match at text-span boundaries. Clip only the
-   touching internal edges; fragments on different visual lines remain boxed. */
-.incsearch-active-pdf .textLayer .highlight.selected.incsearch-join-next,
-.incsearch-active-pdf .text-layer .highlight.selected.incsearch-join-next {
-  clip-path: inset(-4px 0 -4px -4px);
-  border-top-right-radius: 0 !important;
-  border-bottom-right-radius: 0 !important;
+.incsearch-active-pdf.incsearch-token-style-underline ::highlight(incsearch-pdf-current-token) {
+  text-decoration: underline dotted var(--incsearch-secondary-edge, currentColor);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
 }
 
-.incsearch-active-pdf .textLayer .highlight.selected.incsearch-join-prev,
-.incsearch-active-pdf .text-layer .highlight.selected.incsearch-join-prev {
-  clip-path: inset(-4px -4px -4px 0);
-  border-top-left-radius: 0 !important;
-  border-bottom-left-radius: 0 !important;
+/* One merged outline per text layer replaces the per-fragment outlines, so a
+   match split across spans or wrapped across lines reads as one shape. */
+.incsearch-active-pdf .textLayer .highlight.selected.incsearch-pdf-outlined,
+.incsearch-active-pdf .text-layer .highlight.selected.incsearch-pdf-outlined {
+  outline: none !important;
 }
 
-.incsearch-active-pdf .textLayer .highlight.selected.incsearch-join-prev.incsearch-join-next,
-.incsearch-active-pdf .text-layer .highlight.selected.incsearch-join-prev.incsearch-join-next {
-  clip-path: inset(-4px 0);
+.incsearch-active-pdf .incsearch-pdf-current-outline {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform: none !important;
+  pointer-events: none;
+  z-index: 2;
 }
 
-.incsearch-active-pdf .textLayer .highlight.selected.incsearch-line-join-next,
-.incsearch-active-pdf .text-layer .highlight.selected.incsearch-line-join-next {
-  border-bottom-left-radius: 0 !important;
-  border-bottom-right-radius: 0 !important;
-}
-
-.incsearch-active-pdf .textLayer .highlight.selected.incsearch-line-join-prev,
-.incsearch-active-pdf .text-layer .highlight.selected.incsearch-line-join-prev {
-  border-top-left-radius: 0 !important;
-  border-top-right-radius: 0 !important;
+.incsearch-active-pdf .incsearch-pdf-current-outline path {
+  fill: none;
+  stroke: var(--incsearch-current-outline-resolved, var(--interactive-accent));
+  stroke-linejoin: round;
 }
 
 .incsearch-active-pdf.incsearch-secondary-style-underline .textLayer .highlight:not(.selected),

@@ -2,6 +2,7 @@ import {
 	parseCssColor,
 	relativeLuminance,
 	computePdfSecondaryStyle,
+	applyUnderlineClasses,
 	RGBA,
 } from "./adaptive-highlight";
 import { IncrementalSearchSettings } from "../types";
@@ -166,11 +167,10 @@ export function applyPdfColors(
 	containerEl.style.setProperty("--incsearch-secondary-fill", secondary.fillCss);
 	containerEl.style.setProperty("--incsearch-secondary-edge", secondary.edgeCss);
 	containerEl.style.setProperty("--incsearch-current-outline-resolved", outline);
+	applyUnderlineClasses(containerEl, secondary);
+	// ::highlight() rules resolve variables from the document root.
 	if (doc && doc.documentElement) {
-		doc.documentElement.style.setProperty(
-			"--incsearch-pdf-secondary-fill",
-			secondary.fillCss
-		);
+		doc.documentElement.style.setProperty("--incsearch-pdf-token-fill", secondary.tokenFillCss);
 	}
 }
 
@@ -181,9 +181,10 @@ export function clearPdfColors(containerEl: HTMLElement) {
 	containerEl.style.removeProperty("--incsearch-secondary-fill");
 	containerEl.style.removeProperty("--incsearch-secondary-edge");
 	containerEl.style.removeProperty("--incsearch-current-outline-resolved");
+	applyUnderlineClasses(containerEl, null);
 	const doc = containerEl.ownerDocument;
 	if (doc && doc.documentElement) {
-		doc.documentElement.style.removeProperty("--incsearch-pdf-secondary-fill");
+		doc.documentElement.style.removeProperty("--incsearch-pdf-token-fill");
 	}
 }
 

@@ -16,6 +16,7 @@ import {
 	invalidateAppearanceCache,
 	getOrComputeSecondaryStyle,
 	resolveAllCssVariables,
+	applyUnderlineClasses,
 	MeasuredAppearance,
 } from "../src/utils/adaptive-highlight";
 
@@ -529,6 +530,23 @@ describe("adaptive-highlight module", () => {
 			});
 			expect(style.fillCss).toContain("rgba(");
 			expect(style.edgeCss).toContain("rgba(");
+		});
+
+		it("keeps current-match word fills when legibility removes other-match fills", () => {
+			const grey = { r: 128, g: 128, b: 128, a: 1 };
+			const white = { r: 255, g: 255, b: 255, a: 1 };
+			const style = buildSecondaryStyle({ ...measuredDark, mode: "light", appBackground: white, normalText: grey, currentText: grey });
+			expect(style.useUnderline).toBe(true);
+			expect(style.fillCss).toBe("transparent");
+			expect(style.tokenFillCss).toContain("rgba(");
+
+			const el = document.createElement("div");
+			applyUnderlineClasses(el, style);
+			expect(el.className).toBe("incsearch-secondary-style-underline");
+			applyUnderlineClasses(el, buildSecondaryStyle(measuredDark, { secondaryHighlightStyle: "underline" }));
+			expect(el.className).toBe("incsearch-secondary-style-underline incsearch-token-style-underline");
+			applyUnderlineClasses(el, null);
+			expect(el.className).toBe("");
 		});
 	});
 

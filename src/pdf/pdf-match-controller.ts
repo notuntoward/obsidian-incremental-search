@@ -1,3 +1,4 @@
+import { mergedOutlinePath, mergeLineBoxes } from "commons/search";
 import { ownerWindow } from "commons/windows";
 import { SearchDirection, IncrementalSearchSettings, AllMatchesDisplayMode, DEFAULT_SETTINGS, shouldShowAllMatches } from "../types";
 import { findWildcardMatches, isCaseSensitive, parseWildcardQuery } from "../engine";
@@ -13,6 +14,7 @@ import { clearAllPdfHighlights } from "./highlight-layer";
 import { clearSecondaryHighlights } from "./text-layer-highlighter";
 import { findDisjointTextOffsets, normalizedDisjointOffsets } from "./text-geometry";
 import { applyPdfColors, clearPdfColors } from "../utils/colors";
+import { CURRENT_OUTLINE_PAD_PX, CURRENT_OUTLINE_RADIUS_PX, CURRENT_OUTLINE_STROKE_PX } from "../utils/current-outline";
 import { logDebug, describeElement } from "../utils/logger";
 import { getScrollContainer } from "./pdf-view-adapter";
 import {
@@ -285,11 +287,22 @@ function highlightNativeSelectedTokens(doc: Document, fragments: HTMLElement[], 
 	const haystack = isCaseSensitive(query) ? selectedText : selectedText.toLowerCase();
 	const ranges: { start: number; end: number }[] = [];
 	let searchStart = 0;
-	for (const token of tokens) {
+	for (const [index, token] of tokens.entries()) {
 		const start = haystack.indexOf(token, searchStart);
-		if (start === -1) return;
-		ranges.push({ start, end: start + token.length });
-		searchStart = start + token.length;
+		if (start !== -1) {
+			ranges.push({ start, end: start + token.length });
+			searchStart = start + token.length;
+			continue;
+		}
+		// PDF.js can end a match fragment early, e.g. after normalisation shifts
+		// offsets; fill the visible prefix of a cut-off final token.
+		if (index !== tokens.length - 1) continue;
+		for (let length = token.length - 1; length > 1; length--) {
+			if (haystack.endsWith(token.slice(0, length))) {
+				ranges.push({ start: haystack.length - length, end: haystack.length });
+				break;
+			}
+		}
 	}
 
 	const highlightRanges: Range[] = [];
@@ -313,6 +326,78 @@ function highlightNativeSelectedTokens(doc: Document, fragments: HTMLElement[], 
 	}
 }
 
+function axisAlignmentCheck(view: Window & typeof globalThis) {
+	const aligned = new Map<HTMLElement, boolean>();
+	return (element: HTMLElement) => {
+		for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+			const cached = aligned.get(node);
+			if (cached === false) return false;
+			if (cached === true) continue;
+			const transform = view.getComputedStyle(node).transform;
+			if (transform && transform !== "none") {
+				if (!view.DOMMatrixReadOnly) return false;
+				const matrix = new view.DOMMatrixReadOnly(transform);
+				if (!matrix.is2D || matrix.b !== 0 || matrix.c !== 0 || matrix.a <= 0 || matrix.d <= 0) {
+					aligned.set(node, false);
+					return false;
+				}
+			}
+			aligned.set(node, true);
+		}
+		return true;
+	};
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/**
+ * Draws one outline around the selected fragments of each text layer, merging
+ * wrapped lines into one shape like the Markdown outline of a wrapped match.
+ */
+function outlineNativeSelectedFragments(containerEl: HTMLElement, fragments: HTMLElement[]) {
+	containerEl.querySelectorAll(".incsearch-pdf-current-outline").forEach((el) => el.remove());
+	containerEl.querySelectorAll(".incsearch-pdf-outlined").forEach((el) => el.classList.remove("incsearch-pdf-outlined"));
+	const view = containerEl.ownerDocument.defaultView;
+	if (!view) return;
+	const isAxisAligned = axisAlignmentCheck(view);
+	const byLayer = new Map<HTMLElement, HTMLElement[]>();
+	for (const fragment of fragments) {
+		const layer = fragment.closest<HTMLElement>(TEXT_LAYER_SCOPE_SELECTORS.join(", "));
+		if (layer) byLayer.set(layer, [...(byLayer.get(layer) ?? []), fragment]);
+	}
+	for (const [layer, selected] of byLayer) {
+		const layerRect = layer.getBoundingClientRect();
+		if (!layer.offsetWidth || !layer.offsetHeight || !layerRect.width || !layerRect.height) continue;
+		// Rotated text keeps its native per-fragment outline.
+		if (!selected.every(isAxisAligned)) continue;
+		const scaleX = layerRect.width / layer.offsetWidth;
+		const scaleY = layerRect.height / layer.offsetHeight;
+		const rects = selected
+			.map((fragment) => fragment.getBoundingClientRect())
+			.filter((rect) => rect.width > 0 && rect.height > 0);
+		if (!rects.length) continue;
+		// Word-per-span text leaves a space-wide gap between fragments of one line.
+		const wordGap = (Math.min(...rects.map((rect) => rect.height)) * 0.75) / scaleX;
+		const rows = mergeLineBoxes(rects
+			.map((rect) => ({
+				left: (rect.left - CURRENT_OUTLINE_PAD_PX - layerRect.left) / scaleX,
+				right: (rect.right + CURRENT_OUTLINE_PAD_PX - layerRect.left) / scaleX,
+				top: (rect.top - CURRENT_OUTLINE_PAD_PX - layerRect.top) / scaleY,
+				bottom: (rect.bottom + CURRENT_OUTLINE_PAD_PX - layerRect.top) / scaleY,
+			})), undefined, wordGap);
+		if (!rows.length) continue;
+		const svg = layer.ownerDocument.createElementNS(SVG_NS, "svg");
+		svg.setAttribute("class", "incsearch-pdf-current-outline");
+		svg.setAttribute("aria-hidden", "true");
+		const path = layer.ownerDocument.createElementNS(SVG_NS, "path");
+		path.setAttribute("d", mergedOutlinePath(rows, CURRENT_OUTLINE_RADIUS_PX / scaleX));
+		path.setAttribute("stroke-width", String(CURRENT_OUTLINE_STROKE_PX / scaleX));
+		svg.append(path);
+		layer.appendChild(svg);
+		selected.forEach((fragment) => fragment.classList.add("incsearch-pdf-outlined"));
+	}
+}
+
 function decorateJoinedNativeFragments(containerEl: HTMLElement) {
 	const layers = Array.from(containerEl.querySelectorAll<HTMLElement>(TEXT_LAYER_SCOPE_SELECTORS.join(", ")));
 	for (const layer of layers) {
@@ -327,37 +412,20 @@ function decorateJoinedNativeFragments(containerEl: HTMLElement) {
 		const view = layer.ownerDocument.defaultView;
 		if (!view) continue;
 
-		const aligned = new Map<HTMLElement, boolean>();
-		const isAxisAligned = (element: HTMLElement) => {
-			for (let node: HTMLElement | null = element; node; node = node.parentElement) {
-				const cached = aligned.get(node);
-				if (cached === false) return false;
-				if (cached === true) continue;
-				const transform = view.getComputedStyle(node).transform;
-				if (transform && transform !== "none") {
-					if (!view.DOMMatrixReadOnly) return false;
-					const matrix = new view.DOMMatrixReadOnly(transform);
-					if (!matrix.is2D || matrix.b !== 0 || matrix.c !== 0 || matrix.a <= 0 || matrix.d <= 0) {
-						aligned.set(node, false);
-						return false;
-					}
-				}
-				aligned.set(node, true);
-			}
-			return true;
-		};
+		const isAxisAligned = axisAlignmentCheck(view);
 
+		// Selected fragments are drawn by the merged current-match outline.
 		const addOverlay = (run: HTMLElement[]) => {
 			if (run.length < 2 || !run.every(isAxisAligned)) return;
-			const selected = run[0].matches(CURRENT_MATCH_SELECTOR);
-			if (!selected && containerEl.classList.contains("incsearch-secondary-style-underline")) return;
+			if (run[0].matches(CURRENT_MATCH_SELECTOR)) return;
+			if (containerEl.classList.contains("incsearch-secondary-style-underline")) return;
 			const rects = run.map((fragment) => fragment.getBoundingClientRect());
 			const left = Math.min(...rects.map((rect) => rect.left));
 			const top = Math.min(...rects.map((rect) => rect.top));
 			const right = Math.max(...rects.map((rect) => rect.right));
 			const bottom = Math.max(...rects.map((rect) => rect.bottom));
 			const overlay = layer.ownerDocument.createElement("div");
-			overlay.className = `incsearch-pdf-fragment-overlay ${selected ? "is-current" : "is-secondary"}`;
+			overlay.className = "incsearch-pdf-fragment-overlay is-secondary";
 			overlay.style.left = `${(left - layerRect.left) / scaleX}px`;
 			overlay.style.top = `${(top - layerRect.top) / scaleY}px`;
 			overlay.style.width = `${(right - left) / scaleX}px`;
@@ -413,45 +481,8 @@ export function decorateNativeSelectedHighlightFragments(containerEl: HTMLElemen
 	const fragments = Array.from(
 		containerEl.querySelectorAll<HTMLElement>(NATIVE_CURRENT_MATCH_IN_TEXT_LAYER_SELECTOR)
 	);
-	for (const fragment of fragments) {
-		fragment.classList.remove(
-			"incsearch-join-prev",
-			"incsearch-join-next",
-			"incsearch-line-join-prev",
-			"incsearch-line-join-next"
-		);
-	}
-
-	for (let i = 0; i < fragments.length - 1; i++) {
-		const current = fragments[i];
-		const next = fragments[i + 1];
-		const currentRect = current.getBoundingClientRect();
-		const nextRect = next.getBoundingClientRect();
-		const verticalOverlap =
-			Math.min(currentRect.bottom, nextRect.bottom) - Math.max(currentRect.top, nextRect.top);
-		const minHeight = Math.min(currentRect.height, nextRect.height);
-		const edgeGap = Math.min(
-			Math.abs(nextRect.left - currentRect.right),
-			Math.abs(currentRect.left - nextRect.right)
-		);
-		const joinTolerance = Math.max(4, minHeight * 0.75);
-
-		if (minHeight > 0 && verticalOverlap >= minHeight * 0.6 && edgeGap <= joinTolerance) {
-			current.classList.add("incsearch-join-next");
-			next.classList.add("incsearch-join-prev");
-			continue;
-		}
-
-		const verticalGap = nextRect.top - currentRect.bottom;
-		const horizontalOverlap =
-			Math.min(currentRect.right, nextRect.right) - Math.max(currentRect.left, nextRect.left);
-		if (verticalGap >= 0 && verticalGap <= 4 && horizontalOverlap >= 0) {
-			current.classList.add("incsearch-line-join-next");
-			next.classList.add("incsearch-line-join-prev");
-		}
-	}
-
 	highlightNativeSelectedTokens(containerEl.ownerDocument, fragments, query);
+	outlineNativeSelectedFragments(containerEl, fragments);
 	decorateJoinedNativeFragments(containerEl);
 }
 
