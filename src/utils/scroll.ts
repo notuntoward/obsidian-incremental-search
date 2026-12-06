@@ -269,9 +269,11 @@ export function scrollEditorMatchIntoView(
 			return true;
 		}
 
-		// Query coordinates of the target match position directly from the editor
+		// CodeMirror can render the selection outside its viewport, but scrolling
+		// directly to those coordinates bypasses its virtualized height map.
 		let targetBox: BoundingRectLike | null = null;
-		if (typeof view.coordsAtPos === "function") {
+		if (typeof view.coordsAtPos === "function" &&
+			(!view.viewport || (match.from >= view.viewport.from && match.to <= view.viewport.to))) {
 			const startCoords = view.coordsAtPos(match.from);
 			const endCoords = view.coordsAtPos(match.to) || startCoords;
 			if (startCoords) {
@@ -295,8 +297,7 @@ export function scrollEditorMatchIntoView(
 			return scrollTargetIntoViewIfNeeded(targetBox, scrollContainer, options);
 		}
 
-		// If target is in an unrendered distant line (coordsAtPos is null),
-		// fall back to EditorView.scrollIntoView to scroll the heightmap and mount the line.
+		// Let CodeMirror resolve distant or unrendered positions as layout changes.
 		view.dispatch({
 			effects: EditorView.scrollIntoView(EditorSelection.range(match.from, match.to), {
 				y: "center",
