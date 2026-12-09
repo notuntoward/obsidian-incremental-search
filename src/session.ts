@@ -682,7 +682,7 @@ function getTableWidgetElement(
 	if (node.nodeType === Node.TEXT_NODE) {
 		node = node.parentElement;
 	}
-	const el = node instanceof HTMLElement ? node : null;
+	const el = node?.instanceOf(HTMLElement) ? node : null;
 	if (!el) return null;
 
 	if (el.matches("table")) return el as HTMLTableElement;
