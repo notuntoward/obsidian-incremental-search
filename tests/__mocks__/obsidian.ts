@@ -189,6 +189,11 @@ function mockCreateEl(this: any, tag: string, options?: any, callback?: (el: any
   return el;
 }
 
+if (typeof Node !== "undefined" && typeof Node.prototype.instanceOf !== "function") {
+  Node.prototype.instanceOf = function <T>(type: { new(): T }): this is T {
+    return type.prototype.isPrototypeOf(this);
+  };
+}
 if (typeof window !== "undefined" && typeof HTMLElement !== "undefined") {
   if (!(HTMLElement.prototype as any).createEl) {
     (HTMLElement.prototype as any).createEl = function (

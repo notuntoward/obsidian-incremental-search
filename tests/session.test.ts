@@ -824,6 +824,57 @@ describe("session: callout and fold auto-expansion and restoration", () => {
     document.body.removeChild(tableEl);
   });
 
+  it("highlights table matches from a foreign window", () => {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const popoutDocument = iframe.contentDocument;
+    if (!popoutDocument) throw new Error("Expected iframe document");
+    try {
+      const tableEl = popoutDocument.createElement("table");
+      const cell = tableEl.insertRow().insertCell();
+      cell.textContent = "apple pie";
+      Object.defineProperty(tableEl, "instanceOf", {
+        value: (type: typeof HTMLElement) =>
+          type === HTMLElement && !(tableEl instanceof HTMLElement),
+      });
+
+      const match: MatchRange = {
+        from: 10,
+        to: 15,
+        inTable: true,
+        tableMatchData: {
+          sectionStart: 0,
+          cellText: "apple pie",
+          matchStartInCell: 0,
+          matchEndInCell: 5,
+          rowIndex: 0,
+          colIndex: 0,
+        },
+      };
+      const sessionState = {
+        query: "apple",
+        direction: "forward",
+        matches: [match],
+        activeIndex: 0,
+        originSelection: { anchor: 0, head: 0 },
+        allMatchesDisplayMode: "always",
+      };
+      const mockView = {
+        dom: popoutDocument.body,
+        state: { field: () => sessionState },
+        domAtPos: () => ({ node: tableEl, offset: 0 }),
+        dispatch: () => {},
+        focus: () => {},
+      } as any;
+
+      expect(tableEl instanceof HTMLElement).toBe(false);
+      scrollToMatch(mockView, match);
+      expect(cell.querySelector(".incsearch-table-cell-match")?.textContent).toBe("apple");
+    } finally {
+      iframe.remove();
+    }
+  });
+
   it("buildHighlightDecorations deduplicates identical decoration ranges", () => {
     const session: SearchSessionState = {
       query: "i would",
