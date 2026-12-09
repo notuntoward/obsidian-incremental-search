@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { installNodeInstanceOfMock } from "./__mocks__/obsidian";
 import { EditorState } from "@codemirror/state";
 import { unfoldEffect, foldEffect } from "@codemirror/language";
 import {
@@ -830,13 +831,13 @@ describe("session: callout and fold auto-expansion and restoration", () => {
     const popoutDocument = iframe.contentDocument;
     if (!popoutDocument) throw new Error("Expected iframe document");
     try {
+      const popoutWindow = popoutDocument.defaultView;
+      if (!popoutWindow) throw new Error("Expected iframe window");
+      installNodeInstanceOfMock(popoutWindow);
       const tableEl = popoutDocument.createElement("table");
       const cell = tableEl.insertRow().insertCell();
       cell.textContent = "apple pie";
-      Object.defineProperty(tableEl, "instanceOf", {
-        value: (type: typeof HTMLElement) =>
-          type === HTMLElement && !(tableEl instanceof HTMLElement),
-      });
+      expect(tableEl.instanceOf(HTMLElement)).toBe(true);
 
       const match: MatchRange = {
         from: 10,
