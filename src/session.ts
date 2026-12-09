@@ -701,7 +701,7 @@ function getTableWidgetElement(
 		node = node.parentElement;
 	}
 	if (!node) return null;
-	const el = node.nodeType === Node.ELEMENT_NODE ? node as HTMLElement : null;
+	const el = node?.instanceOf(HTMLElement) ? node : null;
 	if (!el) return null;
 
 	if (el.matches("table")) return el as HTMLTableElement;

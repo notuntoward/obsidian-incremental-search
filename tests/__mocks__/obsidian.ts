@@ -194,6 +194,32 @@ function mockCreateEl(this: any, tag: string, options?: any, callback?: (el: any
   return el;
 }
 
+export function installNodeInstanceOfMock(targetWindow: Window): void {
+  const nodeConstructor = Reflect.get(targetWindow, "Node");
+  if (typeof nodeConstructor !== "function") {
+    throw new Error("Cannot install Node.instanceOf mock on a window without Node");
+  }
+  const nodePrototype = Reflect.get(nodeConstructor, "prototype");
+  if (!nodePrototype || typeof nodePrototype !== "object") {
+    throw new Error("Cannot install Node.instanceOf mock without a Node prototype");
+  }
+  if (typeof nodePrototype.instanceOf === "function") return;
+
+  nodePrototype.instanceOf = function <T>(type: { new(): T }): this is T {
+    if (type.prototype.isPrototypeOf(this)) return true;
+
+    const ownerWindow = this.ownerDocument?.defaultView;
+    if (!ownerWindow) return false;
+    const typeName = Reflect.get(type, "name");
+    if (typeof typeName !== "string") return false;
+    const ownerType = Reflect.get(ownerWindow, typeName);
+    return typeof ownerType === "function" &&
+      typeof ownerType.prototype?.isPrototypeOf === "function" &&
+      ownerType.prototype.isPrototypeOf(this);
+  };
+}
+
+if (typeof window !== "undefined") installNodeInstanceOfMock(window);
 if (typeof window !== "undefined" && typeof HTMLElement !== "undefined") {
   if (!(HTMLElement.prototype as any).createEl) {
     (HTMLElement.prototype as any).createEl = function (
