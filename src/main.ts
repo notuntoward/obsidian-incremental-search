@@ -1,7 +1,7 @@
 import { focusLeafAndWindow, getActiveLeafInFocusedWindow, isLeafDetached } from "commons/workspace";
 import { forEachWindow } from "commons/windows";
 import { dispatchSearchNavigation, findSearchableFrame, searchRepeatAction } from "commons/search";
-import { Plugin, PluginSettingTab, App, Editor, Notice, Setting, View, type SettingDefinitionItem, type WorkspaceLeaf } from "obsidian";
+import { Plugin, PluginSettingTab, App, Editor, Notice, Setting, View, normalizePath, type SettingDefinitionItem, type WorkspaceLeaf } from "obsidian";
 import { EditorView } from "@codemirror/view";
 import { currentMatchOutlinePlugin } from "./markdown-outline";
 import {
@@ -31,6 +31,7 @@ import {
 import { updateResolvedOutlineColor, applyPdfColors } from "./utils/colors";
 import { getOrComputeSecondaryStyle, invalidateAppearanceCache } from "./utils/adaptive-highlight";
 import { logDebug, describeElement, setDebugLogging } from "./utils/logger";
+import { appendFocusDiagnostic, type FocusDiagnosticIncident } from "./utils/focus-diagnostics";
 import { isPdfView, createPdfViewAdapter } from "./pdf/pdf-view-adapter";
 import { PdfMatchController } from "./pdf/pdf-match-controller";
 import { createHtmlViewAdapter, HtmlSearchController } from "./html/html-view-adapter";
@@ -99,6 +100,26 @@ export default class IncrementalSearchPlugin extends Plugin {
 	/** Last accepted match per PDF file path; the next search there continues after it. */
 	acceptedPdfMatches = new Map<string, PdfMatchPosition>();
 	lastInteractedLeaf: WorkspaceLeaf | null = null;
+	private focusDiagnosticWriteQueue = Promise.resolve();
+	private focusDiagnosticWriteFailed = false;
+
+	recordFocusIncident(incident: FocusDiagnosticIncident): void {
+		if (this.focusDiagnosticWriteFailed) return;
+		if (!this.manifest.dir) {
+			this.reportFocusDiagnosticWriteError(new Error("The plugin folder is unavailable."));
+			return;
+		}
+		const path = normalizePath(`${this.manifest.dir}/focus-diagnostics.jsonl`);
+		this.focusDiagnosticWriteQueue = this.focusDiagnosticWriteQueue
+			.then(() => appendFocusDiagnostic(this.app.vault.adapter, path, incident))
+			.catch((error: unknown) => this.reportFocusDiagnosticWriteError(error));
+	}
+
+	private reportFocusDiagnosticWriteError(error: unknown): void {
+		this.focusDiagnosticWriteFailed = true;
+		console.error("Incremental Search: could not save focus diagnostics", error);
+		new Notice("Could not save focus diagnostics. Check the developer console for details.");
+	}
 
 	async onload() {
 		await this.loadSettings();
@@ -1020,6 +1041,14 @@ class IncrementalSearchSettingTab extends PluginSettingTab {
 						control: {
 							type: "toggle",
 							key: "debugLogging",
+						},
+					},
+					{
+						name: "Record focus diagnostics",
+						desc: "Capture focus targets and call stacks when unexpected focus loss closes a search. Writes to focus-diagnostics.jsonl in the plugin folder; does not record search text.",
+						control: {
+							type: "toggle",
+							key: "recordFocusDiagnostics",
 						},
 					},
 				],

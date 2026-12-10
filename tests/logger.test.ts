@@ -41,6 +41,15 @@ describe("utils: logger", () => {
 		expect(logs[1]).toContain("[test] second message | {\"foo\":\"bar\"}");
 	});
 
+	it("retains the oldest buffered and latest entries across a long diagnostic session", () => {
+		for (let index = 0; index < 5100; index++) logDebug("test", `entry-${index}`);
+
+		const logs = getRecentLogs();
+		expect(logs).toHaveLength(5000);
+		expect(logs[0]).toContain("entry-100");
+		expect(logs.at(-1)).toContain("entry-5099");
+	});
+
 	it("clears logs correctly", () => {
 		logDebug("test", "message");
 		expect(getRecentLogs()).toHaveLength(1);

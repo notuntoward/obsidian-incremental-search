@@ -9,6 +9,7 @@ import {
   getActiveWidget,
   renderWidget,
   renderPdfWidget,
+  renderHtmlWidget,
   renderSearchWidget,
   createMarkdownSessionController,
   createPdfSessionController,
@@ -894,6 +895,56 @@ describe("widget: focus-guard regression", () => {
     vi.advanceTimersByTime(110); // past the 100 ms debounce
 
     expect(closed).toBe(true);
+  });
+
+  it("HTML++ search refocuses during its guard and records an unexpected later focus loss", () => {
+    const containerEl = document.createElement("div");
+    document.body.appendChild(containerEl);
+    const htmlController: any = {
+      adapter: { containerEl },
+      state: { query: "needle", direction: "forward" },
+      getCounterState: () => ({ current: 1, total: 1, direction: "forward" }),
+      onInput: vi.fn(),
+      advance: vi.fn(),
+      toggleDemandHighlights: vi.fn(),
+      setAllMatchesDisplayMode: vi.fn(async () => {}),
+      accept: vi.fn(),
+      cancel: vi.fn(),
+    };
+    const recordFocusIncident = vi.fn();
+    const settings = { ...mockPlugin.settings, recordFocusDiagnostics: true };
+    const external = document.createElement("button");
+    document.body.appendChild(external);
+
+    renderHtmlWidget(
+      htmlController,
+      { app: mockPlugin.app, settings, saveSettings: vi.fn(), recordFocusIncident },
+      "needle",
+      "forward",
+      removeWidget,
+    );
+    const input = getActiveWidget()!.querySelector("input")!;
+
+    external.focus();
+    vi.advanceTimersByTime(100);
+    expect(document.activeElement).toBe(input);
+    expect(htmlController.accept).not.toHaveBeenCalled();
+    expect(recordFocusIncident).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(150);
+    external.focus();
+    vi.advanceTimersByTime(110);
+
+    expect(htmlController.accept).toHaveBeenCalledWith(false);
+    expect(recordFocusIncident).toHaveBeenCalledTimes(1);
+    const incident = recordFocusIncident.mock.calls[0][0];
+    expect(incident.reason).toContain("focus guard expired");
+    expect(incident.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "focus-call", target: "<button>", stack: expect.any(Array) }),
+    ]));
+    expect(incident).not.toHaveProperty("query");
+    containerEl.remove();
+    external.remove();
   });
 });
 

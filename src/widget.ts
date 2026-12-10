@@ -16,9 +16,11 @@ import {
 import { PdfMatchController } from "./pdf/pdf-match-controller";
 import { HtmlSearchController } from "./html/html-view-adapter";
 import { logDebug, describeElement } from "./utils/logger";
+import { watchSearchFocus, type FocusDiagnosticIncident, type SearchFocusRecorder } from "./utils/focus-diagnostics";
 
 let activeWidgetEl: HTMLDivElement | null = null;
 let activeKeyCleanup: (() => void) | null = null;
+let activeFocusRecorder: SearchFocusRecorder | null = null;
 let focusGuardUntil = 0;
 
 /**
@@ -59,6 +61,13 @@ export interface SearchSessionController {
 
 	/** Optional callback hook for asynchronous search state updates (e.g. PDF background scanning). */
 	onStateChange?: (() => void) | null;
+}
+
+interface SearchWidgetPlugin {
+	app: App;
+	settings: IncrementalSearchSettings;
+	saveSettings: () => Promise<void>;
+	recordFocusIncident?: (incident: FocusDiagnosticIncident) => void;
 }
 
 /**
@@ -403,6 +412,8 @@ export function hideWidgetTableToast() {
  */
 export function removeWidget(_view?: EditorView) {
 	logDebug("widget", `removeWidget called: activeWidgetEl=${describeElement(activeWidgetEl)}`);
+	activeFocusRecorder?.stop();
+	activeFocusRecorder = null;
 	if (activeKeyCleanup) {
 		activeKeyCleanup();
 		activeKeyCleanup = null;
@@ -437,7 +448,8 @@ export function renderSearchWidget(
 	settings: IncrementalSearchSettings,
 	initialQuery: string,
 	initialDirection: SearchDirection,
-	app?: App
+	app?: App,
+	recordFocusIncident?: (incident: FocusDiagnosticIncident) => void,
 ) {
 	logDebug(
 		"widget",
@@ -611,6 +623,7 @@ export function renderSearchWidget(
 	el.createDiv({ cls: "incsearch-table-toast is-hidden" });
 
 	activeWidgetEl = el;
+	if (settings.recordFocusDiagnostics === true) activeFocusRecorder = watchSearchFocus(input);
 
 	const adjustInputSize = () => {
 		if (!isObsidianBar) input.size = Math.max(12, input.value.length + 1);
@@ -662,6 +675,11 @@ export function renderSearchWidget(
 				input.focus();
 				return;
 			}
+			if (settings.recordFocusDiagnostics === true && activeFocusRecorder) {
+				recordFocusIncident?.(
+					activeFocusRecorder.createIncident("search input lost focus after the focus guard expired", activeEl, related)
+				);
+			}
 			logDebug(
 				"widget",
 				`blur timeout: focus lost to ${describeElement(activeEl)} after guard expired, calling controller.accept()`
@@ -712,12 +730,19 @@ export function renderSearchWidget(
  */
 export function renderWidget(
 	view: EditorView,
-	plugin: { app: App; settings: IncrementalSearchSettings; saveSettings: () => Promise<void> },
+	plugin: SearchWidgetPlugin,
 	initialQuery: string,
 	initialDirection: SearchDirection
 ) {
 	const controller = createMarkdownSessionController(view, plugin);
-	renderSearchWidget(controller, plugin.settings, initialQuery, initialDirection, plugin.app);
+	renderSearchWidget(
+		controller,
+		plugin.settings,
+		initialQuery,
+		initialDirection,
+		plugin.app,
+		incident => plugin.recordFocusIncident?.(incident),
+	);
 }
 
 /**
@@ -725,13 +750,20 @@ export function renderWidget(
  */
 export function renderPdfWidget(
 	controller: PdfMatchController,
-	plugin: { app: App; settings: IncrementalSearchSettings; saveSettings: () => Promise<void> },
+	plugin: SearchWidgetPlugin,
 	initialQuery: string,
 	initialDirection: SearchDirection,
 	onClose: () => void
 ) {
 	const sessionController = createPdfSessionController(controller, plugin, onClose);
-	renderSearchWidget(sessionController, plugin.settings, initialQuery, initialDirection, plugin.app);
+	renderSearchWidget(
+		sessionController,
+		plugin.settings,
+		initialQuery,
+		initialDirection,
+		plugin.app,
+		incident => plugin.recordFocusIncident?.(incident),
+	);
 }
 
 /**
@@ -739,11 +771,18 @@ export function renderPdfWidget(
  */
 export function renderHtmlWidget(
 	controller: HtmlSearchController,
-	plugin: { app: App; settings: IncrementalSearchSettings; saveSettings: () => Promise<void> },
+	plugin: SearchWidgetPlugin,
 	initialQuery: string,
 	initialDirection: SearchDirection,
 	onClose: () => void
 ) {
 	const sessionController = createHtmlSessionController(controller, plugin, onClose);
-	renderSearchWidget(sessionController, plugin.settings, initialQuery, initialDirection, plugin.app);
+	renderSearchWidget(
+		sessionController,
+		plugin.settings,
+		initialQuery,
+		initialDirection,
+		plugin.app,
+		incident => plugin.recordFocusIncident?.(incident),
+	);
 }

@@ -12,7 +12,7 @@ export interface LogEntry {
 	details?: unknown;
 }
 
-const MAX_LOG_ENTRIES = 200;
+const MAX_LOG_ENTRIES = 5000;
 const logBuffer: LogEntry[] = [];
 let debugLoggingEnabled = false;
 

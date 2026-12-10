@@ -64,6 +64,7 @@ export interface IncrementalSearchSettings {
 	secondaryCustomLightColor: string;
 	secondaryCustomDarkColor: string;
 	debugLogging: boolean;
+	recordFocusDiagnostics: boolean;
 }
 
 export const DEFAULT_SETTINGS: IncrementalSearchSettings = {
@@ -80,4 +81,5 @@ export const DEFAULT_SETTINGS: IncrementalSearchSettings = {
 	secondaryCustomLightColor: "",
 	secondaryCustomDarkColor: "",
 	debugLogging: false,
+	recordFocusDiagnostics: false,
 };
