@@ -21,6 +21,7 @@ Thumbs.db
 
 # Obsidian (generated at runtime)
 data.json
+/focus-diagnostics.jsonl
 
 # Test coverage
 coverage/
