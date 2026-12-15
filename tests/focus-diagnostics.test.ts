@@ -6,6 +6,49 @@ import {
 } from "../src/utils/focus-diagnostics";
 
 describe("utils: focus diagnostics", () => {
+	it.each([false, true])("captures the initiating caller when focus bypasses the focus wrapper (popout=%s)", (popout) => {
+		const doc = popout ? document.implementation.createHTMLDocument() : document;
+		if (popout) Object.defineProperty(doc, "defaultView", { value: window });
+		const widget = doc.createElement("div");
+		widget.className = "incsearch-widget";
+		const input = doc.createElement("input");
+		widget.append(input);
+		const external = doc.createElement("button");
+		doc.body.append(widget, external);
+		const nativeFocus = HTMLElement.prototype.focus;
+		const previousLimit = Error.stackTraceLimit;
+		const recorder = watchSearchFocus(input);
+		vi.stubGlobal("activeDocument", doc);
+		vi.stubGlobal("activeWindow", window);
+		if (popout) Object.defineProperty(doc, "activeElement", { get: () => external });
+
+		function nestedFocus(depth: number): void {
+			if (depth > 0) return nestedFocus(depth - 1);
+			if (popout) {
+				external.dispatchEvent(new FocusEvent("focusin", { bubbles: true, relatedTarget: input }));
+			} else {
+				nativeFocus.call(external);
+			}
+		}
+		function causeFocusTransfer(): void {
+			nestedFocus(12);
+		}
+
+		try {
+			causeFocusTransfer();
+			const incident = recorder.createIncident("test", doc.activeElement, input);
+			expect(incident.events.some(event => event.kind === "focus-call")).toBe(false);
+			const event = incident.events.find(event => event.kind === "focusin");
+			expect(event?.stack ?? []).toEqual(expect.arrayContaining([expect.stringContaining("causeFocusTransfer")]));
+			expect(Error.stackTraceLimit).toBe(previousLimit);
+		} finally {
+			recorder.stop();
+			vi.unstubAllGlobals();
+			widget.remove();
+			external.remove();
+		}
+	});
+
 	it("captures external focus calls and restores the focus method on cleanup", () => {
 		const widget = document.createElement("div");
 		widget.className = "incsearch-widget";

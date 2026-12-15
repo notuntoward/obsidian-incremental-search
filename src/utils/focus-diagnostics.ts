@@ -2,6 +2,7 @@ import type { DataAdapter } from "obsidian";
 import { describeElement } from "./logger";
 
 const MAX_FOCUS_EVENTS = 24;
+const MAX_FOCUS_STACK_FRAMES = 32;
 const MAX_FOCUS_INCIDENT_BYTES = 128 * 1024;
 const MAX_FOCUS_DIAGNOSTIC_BYTES = 256 * 1024;
 
@@ -36,6 +37,19 @@ export interface SearchFocusRecorder {
 }
 
 let nextOperationId = 0;
+
+function captureFocusStack(): string[] | undefined {
+	const previousLimit = Error.stackTraceLimit;
+	try {
+		if (typeof previousLimit === "number") {
+			Error.stackTraceLimit = Math.max(previousLimit, MAX_FOCUS_STACK_FRAMES + 2);
+		}
+		return new Error("Incremental Search focus transfer").stack?.split("\n")
+			.slice(2, MAX_FOCUS_STACK_FRAMES + 2).map((frame) => frame.slice(0, 400));
+	} finally {
+		if (typeof previousLimit === "number") Error.stackTraceLimit = previousLimit;
+	}
+}
 
 export function watchSearchFocus(input: HTMLInputElement): SearchFocusRecorder {
 	const doc = input.ownerDocument;
@@ -90,7 +104,7 @@ export function watchSearchFocus(input: HTMLInputElement): SearchFocusRecorder {
 	const onFocusIn = (event: FocusEvent) => {
 		const target = event.target;
 		if (target instanceof win!.Element && !widget?.contains(target)) {
-			record("focusin", target, event.relatedTarget instanceof win!.Element ? event.relatedTarget : null);
+			record("focusin", target, event.relatedTarget instanceof win!.Element ? event.relatedTarget : null, captureFocusStack());
 		}
 	};
 
@@ -102,8 +116,7 @@ export function watchSearchFocus(input: HTMLInputElement): SearchFocusRecorder {
 			const originalFocus = descriptor.value as HTMLElement["focus"];
 			const wrappedFocus: HTMLElement["focus"] = function (this: HTMLElement, ...args) {
 				if (!stopped && !widget.contains(this)) {
-					const stack = new Error().stack?.split("\n").slice(2, 8).map((frame) => frame.slice(0, 400));
-					record("focus-call", this, null, stack);
+					record("focus-call", this, null, captureFocusStack());
 				}
 				return Reflect.apply(originalFocus, this, args);
 			};

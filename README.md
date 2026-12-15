@@ -166,7 +166,7 @@ Descriptions span the row beneath the label and control instead of wrapping besi
 
 **Troubleshooting**
 - *Debug logging* — detailed developer-console diagnostics, off by default. The latest 5,000 events are also available in the main window's developer console with `getIncSearchLogs()`.
-- *Record focus diagnostics* — off by default. When enabled, captures focus targets and call stacks if focus loss closes a search, and appends the incident to `.obsidian/plugins/incremental-search/focus-diagnostics.jsonl` (adjust for a custom config directory). The file is capped at 256 KiB while preserving its first and newest incidents, and does not include search text. Enable it before searching; if the search bar bounces or closes unexpectedly, send that file before reloading the plugin.
+- *Record focus diagnostics* — off by default. When enabled, captures focus targets and up to 32 call-stack frames for both explicit focus calls and focus events (including transfers that bypass the focus-call wrapper) if focus loss closes a search, and appends the incident to `.obsidian/plugins/incremental-search/focus-diagnostics.jsonl` (adjust for a custom config directory). The file is capped at 256 KiB while preserving its first and newest incidents, and does not include search text. Enable it before searching; if the search bar bounces or closes unexpectedly, send that file before reloading the plugin.
 
 ## Customizing highlight colors
 
