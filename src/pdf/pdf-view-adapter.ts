@@ -1,3 +1,4 @@
+import { isPdfView as isPdfViewShared, resolvePdfViewerForView } from "commons/pdf";
 import { PdfViewportAnchor, PdfScrollPosition } from "./types";
 import { isPageCompletelyOffScreen, scrollTargetIntoViewIfNeeded } from "../utils/scroll";
 import { logDebug, describeElement } from "../utils/logger";
@@ -101,15 +102,6 @@ interface PdfViewLike {
 	findController?: PdfFindControllerLike;
 }
 
-interface PdfPlusWindow extends Window {
-	pdfPlus?: {
-		lib?: {
-			getPDFViewer?(view: PdfViewLike): PdfViewerLike | undefined;
-			getPDFViewerChild?(view: PdfViewLike): PdfViewChildLike | undefined;
-			getPDFDocument?(view: PdfViewLike): PdfDocumentLike | undefined;
-		};
-	};
-}
 
 export interface PdfViewAdapter {
 	numPages: number;
@@ -140,15 +132,7 @@ export interface PdfViewAdapter {
  * Checks if an Obsidian view is a PDF view.
  */
 export function isPdfView(view: unknown): boolean {
-	if (!view) return false;
-	const candidate = view as PdfViewLike;
-	if (typeof candidate.getViewType === "function") {
-		return candidate.getViewType() === "pdf";
-	}
-	if (candidate.file && typeof candidate.file.extension === "string") {
-		return candidate.file.extension.toLowerCase() === "pdf";
-	}
-	return Boolean(candidate.viewer || candidate.pdfViewer || candidate.child?.pdfViewer);
+	return isPdfViewShared(view);
 }
 
 /**
@@ -160,79 +144,14 @@ function resolveViewerComponents(view: unknown): {
 	eventBus: PdfEventBusLike | undefined;
 	containerEl: HTMLElement;
 } | null {
-	if (!view) return null;
-	const candidate = view as PdfViewLike;
-
-	const doc = typeof activeDocument !== "undefined" ? activeDocument : null;
-	const fallbackBody = doc?.body;
-	const containerEl: HTMLElement =
-		candidate.contentEl ||
-		candidate.containerEl ||
-		candidate.viewer?.child?.containerEl ||
-		candidate.viewer?.containerEl ||
-		(fallbackBody as HTMLElement);
-
-	// Check if PDF++ plugin API is present on window
-	const win = containerEl?.ownerDocument?.defaultView ?? (typeof activeWindow !== "undefined" ? activeWindow : null);
-	const pdfPlusWindow: PdfPlusWindow | null = win;
-	const pdfPlus = pdfPlusWindow?.pdfPlus;
-	if (pdfPlus?.lib) {
-		try {
-			const pv =
-				pdfPlus.lib.getPDFViewer?.(candidate) ||
-				pdfPlus.lib.getPDFViewerChild?.(candidate)?.pdfViewer;
-			const doc =
-				pdfPlus.lib.getPDFDocument?.(candidate) ||
-				pv?.pdfDocument ||
-				pdfPlus.lib.getPDFViewerChild?.(candidate)?.pdfDocument;
-			if (doc && pv) {
-				return {
-					pdfViewer: pv,
-					pdfDocument: doc,
-					eventBus: pv.eventBus,
-					containerEl,
-				};
-			}
-		} catch {
-			// Continue to native traversal fallback
-		}
-	}
-
-	// Native Obsidian PDF view traversal
-	const child = candidate.viewer?.child ?? candidate.child;
-	const candidateViewers = [
-		child?.pdfViewer?.pdfViewer,
-		child?.pdfViewer,
-		candidate.viewer?.pdfViewer,
-		candidate.pdfViewer?.pdfViewer,
-		candidate.pdfViewer,
-		candidate.viewer,
-	].filter((viewer): viewer is PdfViewerLike => Boolean(viewer));
-
-	for (const pv of candidateViewers) {
-		const doc = pv.pdfDocument || child?.pdfDocument || candidate.viewer?.pdfDocument;
-		if (doc && typeof doc.numPages === "number") {
-			return {
-				pdfViewer: pv,
-				pdfDocument: doc,
-				eventBus: pv.eventBus || child?.eventBus,
-				containerEl,
-			};
-		}
-	}
-
-	// Fallback check if child has direct getPage
-	if (child && typeof child.getPage === "function") {
-		const pdfDocument = child.pdfDocument ?? child;
-		return {
-			pdfViewer: child,
-			pdfDocument,
-			eventBus: child.eventBus,
-			containerEl,
-		};
-	}
-
-	return null;
+	const resolved = resolvePdfViewerForView(view);
+	if (!resolved) return null;
+	return {
+		pdfViewer: resolved.pdfViewer as unknown as PdfViewerLike,
+		pdfDocument: resolved.pdfDocument as unknown as PdfDocumentLike,
+		eventBus: resolved.eventBus,
+		containerEl: resolved.containerEl,
+	};
 }
 
 /**

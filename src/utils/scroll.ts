@@ -1,5 +1,6 @@
 import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
+import { centerAxisDelta } from "commons/geometry";
 
 export interface BoundingRectLike {
 	top: number;
@@ -106,9 +107,7 @@ export function computeAxisCenterDelta(
 	containerStart: number,
 	containerSize: number
 ): number {
-	const targetCenter = targetStart + targetSize / 2;
-	const containerCenter = containerStart + containerSize / 2;
-	return targetCenter - containerCenter;
+	return centerAxisDelta(targetStart, targetSize, containerStart, containerSize);
 }
 
 export interface ScrollCenterDelta {
