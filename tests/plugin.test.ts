@@ -4,6 +4,7 @@ import { getActiveWidget, removeWidget, renderWidget } from "../src/widget";
 import * as colors from "../src/utils/colors";
 import { isPdfView, createPdfViewAdapter } from "../src/pdf/pdf-view-adapter";
 import { dispatchSearchNavigation, onSearchNavigation } from "commons/search";
+import { EditorSelection } from "@codemirror/state";
 
 vi.mock("../src/html/html-highlights", () => ({
   HtmlHighlights: class { show() {} refresh() {} clear() {} },
@@ -87,6 +88,35 @@ describe("IncrementalSearchPlugin Hotkey Routing & Lifecycle", () => {
     expect(commands["forward"].name).toBe("Forward Emacs");
     expect(commands["backward"].name).toBe("Reverse Emacs");
     expect(plugin.settings.searchExitBehavior).toBe("emacs");
+  });
+
+  it.each([false, true])("clears wrap affinity without moving cursors when opening search (popout=%s)", (popout) => {
+    const doc = popout ? document.implementation.createHTMLDocument() : document;
+    const host = doc.body.createDiv();
+    const dom = host.createDiv();
+    const selection = EditorSelection.create([
+      EditorSelection.cursor(3, -1),
+      EditorSelection.cursor(12, 1),
+    ], 1);
+    const editor = makeEditor({ selection });
+    editor.cm.dom = dom;
+    if (popout) Object.defineProperty(doc, "activeElement", { get: () => getActiveWidget()?.querySelector("input") ?? doc.body });
+    vi.stubGlobal("activeDocument", doc);
+    vi.stubGlobal("activeWindow", window);
+    try {
+      plugin.handleCommand(false, "forward", editor);
+      const next = dispatches.at(-1).selection;
+      expect(next.main.assoc).toBe(0);
+      expect(next.main.head).toBe(selection.main.head);
+      expect(next.mainIndex).toBe(selection.mainIndex);
+      expect(next.ranges[0]).toBe(selection.ranges[0]);
+      expect(currentSession.originSelection).toEqual({ anchor: 12, head: 12 });
+      expect(getActiveWidget()?.ownerDocument).toBe(doc);
+    } finally {
+      removeWidget();
+      host.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each([false, true])("routes existing commands to a focused external search before editor fallback (popout=%s)", (popout) => {

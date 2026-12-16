@@ -27,6 +27,8 @@ Inspired by GNU Emacs `isearch` and `swiper`, for anyone who'd rather keep their
 
 Works in notes (source and Live Preview), tables, callouts, and PDFs.
 
+Opening search at a wrapped-line boundary keeps focus in the search field without moving the note's cursor.
+
 With HTML++ installed, the same commands search its open snapshot through a
 read-only text index, without browser Find advancing on every keystroke.
 Search starts at the selection or visible viewport and keeps the current

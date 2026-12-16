@@ -3,6 +3,7 @@ import { forEachWindow } from "commons/windows";
 import { dispatchSearchNavigation, findSearchableFrame, searchRepeatAction } from "commons/search";
 import { Plugin, PluginSettingTab, App, Editor, Notice, Setting, View, normalizePath, type SettingDefinitionItem, type WorkspaceLeaf } from "obsidian";
 import { EditorView } from "@codemirror/view";
+import { EditorSelection } from "@codemirror/state";
 import { currentMatchOutlinePlugin } from "./markdown-outline";
 import {
 	IncrementalSearchSettings,
@@ -680,10 +681,15 @@ export default class IncrementalSearchPlugin extends Plugin {
 		const startingQuery = selectedText;
 		logDebug(
 			"main",
-			`invoke: creating new markdown session from cursor [${sel.anchor}, ${sel.head}], startingQuery="${startingQuery}"`
+			`invoke: creating new markdown session from cursor [${sel.anchor}, ${sel.head}], wrap affinity=${sel.assoc}, startingQuery="${startingQuery}"`
 		);
 
 		view.dispatch({
+			// A pending soft-wrap affinity correction can move the DOM selection
+			// into the editor during measurement, stealing focus from the search input.
+			selection: sel.empty && sel.assoc
+				? view.state.selection.replaceRange(EditorSelection.cursor(sel.head))
+				: undefined,
 			effects: setSession.of({
 				query: startingQuery,
 				direction,
